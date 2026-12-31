@@ -16,10 +16,7 @@ function toLines(arr) {
 }
 
 function fromLines(text) {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
+  return text.split("\n");
 }
 
 export default function App() {
@@ -37,25 +34,42 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch(`${API_BASE}/api/health`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Health check failed"))))
-      .then((data) => {
-        if (active) {
-          setHealth({
-            status: data.status === "ok" ? "online" : "degraded",
-            aiConfigured: Boolean(data.ai_configured),
-          });
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setHealth({ status: "offline", aiConfigured: false });
-        }
-      });
+    let retryTimer = null;
+
+    const checkHealth = (attempt = 1) => {
+      fetch(`${API_BASE}/api/health`)
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Health check failed"))))
+        .then((data) => {
+          if (active) {
+            setHealth({
+              status: data.status === "ok" ? "online" : "degraded",
+              aiConfigured: Boolean(data.ai_configured),
+            });
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          if (attempt < 3) {
+            retryTimer = setTimeout(() => checkHealth(attempt + 1), 3000);
+          } else {
+            setHealth({ status: "offline", aiConfigured: false });
+          }
+        });
+    };
+
+    checkHealth(1);
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, []);
+
+  const scrollToSection = (sectionId) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
 
   const showCopiedFeedback = (key) => {
     setCopiedKey(key);
@@ -108,6 +122,7 @@ export default function App() {
         throw new Error(message);
       }
 
+      setHealth({ status: "online", aiConfigured: true });
       setAnalysis(data);
       setEditableBrief(data.project_brief);
       setChecklist(data.checklist || []);
@@ -141,6 +156,7 @@ export default function App() {
     setNewChecklistText("");
     setError("");
     setCopiedKey("");
+    scrollToSection("section-input");
   };
 
   const handleApplyAnswersToBrief = () => {
@@ -268,29 +284,50 @@ export default function App() {
             )}
           </div>
         </div>
+
+        <div className="workflow-bar no-print">
+          <nav className="workflow-strip" aria-label="BriefReady workflow steps">
+            <button
+              type="button"
+              className={`workflow-pill ${!analysis ? "active" : ""}`}
+              onClick={() => scrollToSection("section-input")}
+            >
+              <span className="workflow-step-num">1</span>
+              <span>Paste Client Request</span>
+            </button>
+            <button
+              type="button"
+              className={`workflow-pill ${analysis ? "active" : ""}`}
+              onClick={() => scrollToSection("section-analysis")}
+              disabled={!analysis}
+            >
+              <span className="workflow-step-num">2</span>
+              <span>Review Quotes &amp; Gaps</span>
+            </button>
+            <button
+              type="button"
+              className={`workflow-pill ${analysis ? "active" : ""}`}
+              onClick={() => scrollToSection("section-questions")}
+              disabled={!analysis}
+            >
+              <span className="workflow-step-num">3</span>
+              <span>Answer &amp; Edit Brief</span>
+            </button>
+            <button
+              type="button"
+              className={`workflow-pill ${analysis ? "active" : ""}`}
+              onClick={() => scrollToSection("section-brief")}
+              disabled={!analysis}
+            >
+              <span className="workflow-step-num">4</span>
+              <span>Copy or Save PDF</span>
+            </button>
+          </nav>
+        </div>
       </header>
 
       <main className="main-container">
-        <nav className="workflow-strip" aria-label="BriefReady workflow steps">
-          <div className={`workflow-pill ${!analysis ? "active" : ""}`}>
-            <span className="workflow-step-num">1</span>
-            <span>Paste Client Request</span>
-          </div>
-          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
-            <span className="workflow-step-num">2</span>
-            <span>Review Quotes & Gaps</span>
-          </div>
-          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
-            <span className="workflow-step-num">3</span>
-            <span>Answer & Edit Brief</span>
-          </div>
-          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
-            <span className="workflow-step-num">4</span>
-            <span>Copy or Save PDF</span>
-          </div>
-        </nav>
-
-        <section className="card no-print" aria-labelledby="input-heading">
+        <section id="section-input" className="card no-print scroll-target" aria-labelledby="input-heading">
           <div className="card-header">
             <div>
               <h2 id="input-heading" className="card-title">
@@ -424,7 +461,7 @@ export default function App() {
               </div>
             )}
 
-            <section className="analysis-grid" aria-label="Analysis results">
+            <section id="section-analysis" className="analysis-grid scroll-target" aria-label="Analysis results">
               {/* 1. CONFIRMED REQUIREMENTS */}
               <div className="card">
                 <div className="card-header">
@@ -563,7 +600,7 @@ export default function App() {
               </div>
 
               {/* 5. CLARIFICATION QUESTIONS */}
-              <div className="card span-2">
+              <div id="section-questions" className="card span-2 scroll-target">
                 <div className="card-header">
                   <div>
                     <h3 className="card-title">
@@ -658,7 +695,7 @@ export default function App() {
 
             {/* D. EDITABLE PROJECT BRIEF */}
             {editableBrief && (
-              <section className="card" aria-labelledby="brief-heading">
+              <section id="section-brief" className="card scroll-target" aria-labelledby="brief-heading">
                 <div className="card-header">
                   <div>
                     <h2 id="brief-heading" className="card-title">

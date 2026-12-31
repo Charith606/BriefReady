@@ -2,10 +2,14 @@
  * Format an editable project brief into clean Markdown/text for clipboard copying.
  */
 export function formatBriefForCopy(brief, originalRequest = "") {
-  const formatList = (items) =>
-    items && items.length > 0
-      ? items.map((item) => `- ${item}`).join("\n")
+  const formatList = (items) => {
+    const cleaned = Array.isArray(items)
+      ? items.map((item) => String(item).trim()).filter(Boolean)
+      : [];
+    return cleaned.length > 0
+      ? cleaned.map((item) => `- ${item}`).join("\n")
       : "- To be confirmed";
+  };
 
   const sections = [
     "# PROJECT BRIEF",
