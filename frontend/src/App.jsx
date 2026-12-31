@@ -5,11 +5,60 @@ import {
   formatFullAnalysisForCopy,
   formatQuestionsForCopy,
 } from "./utils/formatters";
+import { downloadBriefPdf } from "./utils/pdfExport";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const MAX_CHARS = 10000;
+const STORAGE_KEY = "briefready_session_v1";
 const SAMPLE_REQUEST =
   "Build a modern website for my clothing business quickly. It should have all necessary features and look attractive.";
+
+function isValidAnalysisShape(data) {
+  return Boolean(
+    data &&
+      typeof data === "object" &&
+      typeof data.original_request === "string" &&
+      Array.isArray(data.confirmed_requirements) &&
+      Array.isArray(data.unclear_requirements) &&
+      Array.isArray(data.missing_decisions) &&
+      Array.isArray(data.deliverables) &&
+      Array.isArray(data.clarification_questions) &&
+      data.project_brief &&
+      typeof data.project_brief === "object"
+  );
+}
+
+function loadSavedSession() {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const validAnalysis = isValidAnalysisShape(parsed.analysis) ? parsed.analysis : null;
+    return {
+      requestText: typeof parsed.requestText === "string" ? parsed.requestText : "",
+      analysis: validAnalysis,
+      editableBrief:
+        validAnalysis && parsed.editableBrief && typeof parsed.editableBrief === "object"
+          ? parsed.editableBrief
+          : validAnalysis
+            ? validAnalysis.project_brief
+            : null,
+      checklist:
+        validAnalysis && Array.isArray(parsed.checklist)
+          ? parsed.checklist.filter(
+              (item) => item && typeof item === "object" && typeof item.text === "string"
+            )
+          : [],
+      questionAnswers:
+        parsed.questionAnswers && typeof parsed.questionAnswers === "object"
+          ? parsed.questionAnswers
+          : {},
+    };
+  } catch {
+    return null;
+  }
+}
 
 function toLines(arr) {
   return Array.isArray(arr) ? arr.join("\n") : "";
@@ -20,17 +69,39 @@ function fromLines(text) {
 }
 
 export default function App() {
-  const [requestText, setRequestText] = useState("");
+  const [savedSession] = useState(() => loadSavedSession());
+  const [requestText, setRequestText] = useState(() => savedSession?.requestText || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [health, setHealth] = useState({ status: "checking", aiConfigured: null });
-  const [analysis, setAnalysis] = useState(null);
-  const [editableBrief, setEditableBrief] = useState(null);
-  const [checklist, setChecklist] = useState([]);
-  const [questionAnswers, setQuestionAnswers] = useState({});
+  const [analysis, setAnalysis] = useState(() => savedSession?.analysis || null);
+  const [editableBrief, setEditableBrief] = useState(() => savedSession?.editableBrief || null);
+  const [checklist, setChecklist] = useState(() =>
+    Array.isArray(savedSession?.checklist) ? savedSession.checklist : []
+  );
+  const [questionAnswers, setQuestionAnswers] = useState(
+    () => savedSession?.questionAnswers || {}
+  );
   const [answersAppliedMsg, setAnswersAppliedMsg] = useState("");
   const [newChecklistText, setNewChecklistText] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          requestText,
+          analysis,
+          editableBrief,
+          checklist,
+          questionAnswers,
+        })
+      );
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [requestText, analysis, editableBrief, checklist, questionAnswers]);
 
   useEffect(() => {
     let active = true;
@@ -80,9 +151,30 @@ export default function App() {
 
   const handleCopy = async (text, key) => {
     try {
-      await navigator.clipboard.writeText(text);
-      showCopiedFeedback(key);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        showCopiedFeedback(key);
+        return;
+      }
+      throw new Error("Clipboard API unavailable");
     } catch {
+      try {
+        const helper = document.createElement("textarea");
+        helper.value = text;
+        helper.setAttribute("readonly", "");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(helper);
+        if (ok) {
+          showCopiedFeedback(key);
+          return;
+        }
+      } catch {
+        // Fall through to manual copy notice
+      }
       setError("Clipboard copy failed. Please copy the text manually.");
     }
   };
@@ -129,7 +221,11 @@ export default function App() {
       setQuestionAnswers({});
       setAnswersAppliedMsg("");
     } catch (err) {
-      setError(err.message || "An unexpected error occurred while analysing the request.");
+      const msg =
+        err instanceof TypeError && /fetch/i.test(err.message)
+          ? "Cannot reach the BriefReady backend right now. If it is waking up, please wait a few seconds and try again."
+          : err.message || "An unexpected error occurred while analysing the request.";
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -145,6 +241,11 @@ export default function App() {
     setNewChecklistText("");
     setError("");
     setCopiedKey("");
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const handleAnalyzeAnother = () => {
@@ -266,7 +367,12 @@ export default function App() {
                   className="btn btn-secondary btn-sm"
                   onClick={() =>
                     handleCopy(
-                      formatFullAnalysisForCopy(analysis, editableBrief, checklist),
+                      formatFullAnalysisForCopy(
+                        analysis,
+                        editableBrief,
+                        checklist,
+                        questionAnswers
+                      ),
                       "full-analysis"
                     )
                   }
@@ -619,7 +725,10 @@ export default function App() {
                       className="btn btn-secondary btn-sm"
                       onClick={() =>
                         handleCopy(
-                          formatQuestionsForCopy(analysis.clarification_questions),
+                          formatQuestionsForCopy(
+                            analysis.clarification_questions,
+                            questionAnswers
+                          ),
                           "all-questions"
                         )
                       }
@@ -679,6 +788,7 @@ export default function App() {
                         <input
                           type="text"
                           className="answer-input no-print"
+                          maxLength={1000}
                           placeholder="Optional: type client answer here to merge into brief..."
                           value={questionAnswers[idx] || ""}
                           onChange={(e) =>
@@ -712,7 +822,26 @@ export default function App() {
                       className="btn btn-secondary btn-sm"
                       onClick={() => window.print()}
                     >
-                      Print / Save PDF
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        try {
+                          downloadBriefPdf({
+                            brief: editableBrief,
+                            checklist,
+                            analysis,
+                            questionAnswers,
+                          });
+                          showCopiedFeedback("pdf");
+                        } catch {
+                          setError("PDF download failed. You can still use Print or Copy Entire Brief.");
+                        }
+                      }}
+                    >
+                      {copiedKey === "pdf" ? "PDF Downloaded!" : "Download PDF"}
                     </button>
                     <button
                       type="button"
@@ -868,43 +997,48 @@ export default function App() {
               </div>
 
               <div className="item-list">
-                {checklist.map((item) => (
-                  <div key={item.id} className="checklist-row">
-                    <input
-                      type="checkbox"
-                      checked={item.completed}
-                      onChange={() => toggleChecklistItem(item.id)}
-                      aria-label={`Mark "${item.text}" completed`}
-                    />
-                    <input
-                      type="text"
-                      className={`checklist-text ${item.completed ? "done" : ""}`}
-                      value={item.text}
-                      onChange={(e) => updateChecklistText(item.id, e.target.value)}
-                      aria-label="Checklist item text"
-                    />
-                    <span
-                      className={`badge ${
-                        item.status === "confirmed" ? "badge-confirmed" : "badge-unclear"
-                      }`}
-                    >
-                      {item.status === "confirmed" ? "Confirmed" : "To be confirmed"}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => removeChecklistItem(item.id)}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
+                {checklist.length === 0 ? (
+                  <p className="card-desc">No checklist items yet. Add one below.</p>
+                ) : (
+                  checklist.map((item) => (
+                    <div key={item.id} className="checklist-row">
+                      <input
+                        type="checkbox"
+                        checked={item.completed}
+                        onChange={() => toggleChecklistItem(item.id)}
+                        aria-label={`Mark "${item.text}" completed`}
+                      />
+                      <input
+                        type="text"
+                        className={`checklist-text ${item.completed ? "done" : ""}`}
+                        value={item.text}
+                        onChange={(e) => updateChecklistText(item.id, e.target.value)}
+                        aria-label="Checklist item text"
+                      />
+                      <span
+                        className={`badge ${
+                          item.status === "confirmed" ? "badge-confirmed" : "badge-unclear"
+                        }`}
+                      >
+                        {item.status === "confirmed" ? "Confirmed" : "To be confirmed"}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => removeChecklistItem(item.id)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
 
               <form className="add-checklist-form" onSubmit={addChecklistItem}>
                 <input
                   type="text"
                   className="field-input"
+                  maxLength={300}
                   placeholder="Add a custom checklist item..."
                   value={newChecklistText}
                   onChange={(e) => setNewChecklistText(e.target.value)}

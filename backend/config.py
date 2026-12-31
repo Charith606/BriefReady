@@ -46,7 +46,11 @@ def get_settings() -> Settings:
         "CORS_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
     )
-    cors_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    cors_origins = [
+        origin.strip().rstrip("/")
+        for origin in raw_origins.split(",")
+        if origin.strip()
+    ]
 
     return Settings(
         nvidia_api_key=os.getenv("NVIDIA_API_KEY", "").strip(),

@@ -80,6 +80,7 @@ async def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
     except AIServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except AIResponseParseError as exc:
+        logger.warning("Returning 502 due to AI response parse error: %s", exc)
         raise HTTPException(
             status_code=502,
             detail="The AI service returned an unreadable response. Please try again.",

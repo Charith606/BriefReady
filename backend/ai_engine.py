@@ -111,16 +111,32 @@ def _normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _strip_wrapping_quotes(quote: str) -> str:
+    """Strip a single pair of matching outer quotes if the model added them around an excerpt."""
+    cleaned = quote.strip()
+    pairs = [('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019")]
+    if len(cleaned) >= 2:
+        for left, right in pairs:
+            if cleaned.startswith(left) and cleaned.endswith(right):
+                return cleaned[1:-1].strip()
+    return cleaned
+
+
 def verify_quote_in_request(quote: str, original_request: str) -> bool:
     """Return True if quote is non-empty and appears in original_request."""
     cleaned_quote = quote.strip()
     if not cleaned_quote:
         return False
-    if cleaned_quote in original_request:
-        return True
-    normalized_quote = _normalize_whitespace(cleaned_quote).lower()
-    normalized_request = _normalize_whitespace(original_request).lower()
-    return bool(normalized_quote) and normalized_quote in normalized_request
+    for candidate in (cleaned_quote, _strip_wrapping_quotes(cleaned_quote)):
+        if not candidate:
+            continue
+        if candidate in original_request:
+            return True
+        normalized_quote = _normalize_whitespace(candidate).lower()
+        normalized_request = _normalize_whitespace(original_request).lower()
+        if bool(normalized_quote) and normalized_quote in normalized_request:
+            return True
+    return False
 
 
 def extract_json_from_text(raw_text: str) -> dict[str, Any]:
@@ -194,8 +210,11 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
         if not item:
             continue
         if verify_quote_in_request(evidence, original_request):
+            display_evidence = (
+                evidence if evidence in original_request else _strip_wrapping_quotes(evidence)
+            )
             confirmed_list.append(
-                ConfirmedRequirement(item=item, evidence=evidence, evidence_verified=True)
+                ConfirmedRequirement(item=item, evidence=display_evidence, evidence_verified=True)
             )
         else:
             warnings.append(
@@ -227,10 +246,15 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
                     reason="Supporting phrase was not found verbatim in the original request.",
                 )
             )
+        display_evidence = (
+            (evidence if evidence in original_request else _strip_wrapping_quotes(evidence))
+            if verified
+            else ""
+        )
         unclear_list.append(
             UnclearRequirement(
                 item=item,
-                evidence=evidence if verified else "",
+                evidence=display_evidence,
                 reason=reason,
                 evidence_verified=verified,
             )
@@ -352,6 +376,9 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
     )
 
     checklist: list[ChecklistItem] = []
+    has_confirmed_basis = bool(confirmed_list) or any(
+        d.status == "confirmed" for d in deliverables_list
+    )
     for idx, entry in enumerate(raw_data.get("checklist") or [], start=1):
         if isinstance(entry, str) and entry.strip():
             checklist.append(
@@ -367,7 +394,11 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
             if not text:
                 continue
             raw_status = str(entry.get("status", "to_be_confirmed")).strip().lower()
-            status = "confirmed" if raw_status == "confirmed" else "to_be_confirmed"
+            status = (
+                "confirmed"
+                if raw_status == "confirmed" and has_confirmed_basis
+                else "to_be_confirmed"
+            )
             checklist.append(
                 ChecklistItem(
                     id=f"chk-{idx}",
@@ -436,28 +467,19 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
             },
         ],
         "temperature": 0.1,
-        "max_tokens": 2500,
+        "max_tokens": 4096,
+        "response_format": {"type": "json_object"},
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
     timeout = httpx.Timeout(settings.nvidia_timeout_seconds, connect=15.0)
-    response: httpx.Response | None = None
     max_attempts = 2
+    last_parse_error: AIResponseParseError | None = None
 
     for attempt in range(1, max_attempts + 1):
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(endpoint, headers=headers, json=payload)
-            if response.status_code in {502, 503, 504} and attempt < max_attempts:
-                logger.warning(
-                    "NVIDIA NIM returned HTTP %d on attempt %d/%d; retrying...",
-                    response.status_code,
-                    attempt,
-                    max_attempts,
-                )
-                await asyncio.sleep(1.0)
-                continue
-            break
         except httpx.TimeoutException as exc:
             logger.warning(
                 "NVIDIA NIM request timed out after %.1fs (attempt %d/%d)",
@@ -481,19 +503,53 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
                 continue
             raise AIServiceError("Unable to reach the AI service. Please try again.", status_code=502) from exc
 
-    assert response is not None
+        if response.status_code in {502, 503, 504} and attempt < max_attempts:
+            logger.warning(
+                "NVIDIA NIM returned HTTP %d on attempt %d/%d; retrying...",
+                response.status_code,
+                attempt,
+                max_attempts,
+            )
+            await asyncio.sleep(1.0)
+            continue
 
-    if response.status_code >= 400:
-        logger.warning("NVIDIA NIM returned HTTP %d", response.status_code)
-        raise AIServiceError(
-            f"AI service returned an error (HTTP {response.status_code}).",
-            status_code=502,
-        )
+        if response.status_code >= 400:
+            logger.warning("NVIDIA NIM returned HTTP %d", response.status_code)
+            raise AIServiceError(
+                f"AI service returned an error (HTTP {response.status_code}).",
+                status_code=502,
+            )
 
-    try:
-        body = response.json()
-        content = body["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise AIResponseParseError("Unexpected response structure from AI service.") from exc
+        try:
+            body = response.json()
+            choice = body["choices"][0]
+            content = choice["message"]["content"]
+            finish_reason = choice.get("finish_reason")
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            last_parse_error = AIResponseParseError("Unexpected response structure from AI service.")
+            logger.warning("NVIDIA NIM unexpected structure on attempt %d/%d", attempt, max_attempts)
+            if attempt < max_attempts:
+                await asyncio.sleep(1.0)
+                continue
+            raise last_parse_error from exc
 
-    return extract_json_from_text(content)
+        try:
+            return extract_json_from_text(content)
+        except AIResponseParseError as exc:
+            last_parse_error = exc
+            logger.warning(
+                "NVIDIA NIM JSON parse failed (attempt %d/%d, finish_reason=%s, content_len=%d): %s",
+                attempt,
+                max_attempts,
+                finish_reason,
+                len(content or ""),
+                exc,
+            )
+            if attempt < max_attempts:
+                await asyncio.sleep(1.0)
+                continue
+            raise
+
+    if last_parse_error is not None:
+        raise last_parse_error
+    raise AIResponseParseError("AI service returned no parseable response.")

@@ -35,14 +35,17 @@ These requests rarely define the number of pages, concrete features, target audi
 - **Prioritised Clarification Questions:** Ranked `High`, `Medium`, and `Low` by delivery impact, with one-click copy per question or for all questions.
 - **Editable Project Brief:** Structured brief covering Overview, Objectives, Confirmed Requirements, Deliverables, Constraints, Timeline, Responsibilities, Acceptance Criteria, and Items Requiring Confirmation.
 - **Editable Deliverables & Confirmation Checklist:** Toggle completion, edit text inline, remove items, or add custom items.
-- **Copy Actions:** Copy entire brief, individual questions, all questions, checklist, or the full analysis.
-- **Backend Evidence Verification:** Verifies that every AI-cited quotation actually exists in the client's original request; unsupported claims are automatically downgraded or removed with a visible warning.
+- **Direct PDF Export & Print:** Download a formatted `BriefReady-Project-Brief.pdf` directly via `jsPDF` (with page numbers, checklist, client answers, and verbatim quotes) or use Print view.
+- **Session Persistence:** Auto-saves the current request, analysis, edits, checklist, and client answers in `localStorage` so refreshing the page never loses your work (cleared on **Clear / Reset**).
+- **Sticky 4-Step Workflow Navigation:** Frozen top step bar (`Paste Client Request` → `Review Quotes & Gaps` → `Answer & Edit Brief` → `Copy or Save PDF`) with smooth scrolling to every section.
+- **Copy Actions:** Copy entire brief (with verbatim original request), individual questions, all questions (with answers), checklist, or the full analysis, with clipboard fallback support.
+- **Backend Evidence Verification & Reliability:** Verifies that every AI-cited quotation exists in the client's original request (downgrading/removing unsupported claims with warnings), uses JSON mode (`response_format: {"type": "json_object"}`), retries transient upstream/parse failures, and attaches standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
 
 ---
 
 ## 4. Technology Stack & Architecture
 
-- **Frontend:** React 19, Vite 6, plain CSS (`frontend/src/index.css`)
+- **Frontend:** React 19, Vite 6, `jsPDF`, plain CSS (`frontend/src/index.css`)
 - **Backend:** Python 3.12, FastAPI, Pydantic v2, HTTPX, `python-dotenv`
 - **AI Provider:** NVIDIA NIM OpenAI-compatible Chat Completions API (`https://integrate.api.nvidia.com/v1/chat/completions`, verified with `nvidia/nemotron-3.5-lightning-30b-a3b`)
 
@@ -74,13 +77,16 @@ BriefReady/
 │   ├── index.html
 │   ├── package.json
 │   ├── vite.config.js        # Dev proxy (/api -> http://127.0.0.1:8000)
+│   ├── public/
+│   │   └── triforge-logo.png
 │   └── src/
 │       ├── App.jsx
 │       ├── index.css
 │       ├── main.jsx
 │       └── utils/
 │           ├── formatters.js
-│           └── formatters.test.js
+│           ├── formatters.test.js
+│           └── pdfExport.js
 ├── docs/
 │   └── README.md
 ├── .gitignore

@@ -72,19 +72,28 @@ export function formatChecklistForCopy(checklist) {
 /**
  * Format all clarification questions for clipboard copying.
  */
-export function formatQuestionsForCopy(questions) {
+export function formatQuestionsForCopy(questions, questionAnswers = null) {
   if (!questions || questions.length === 0) {
     return "No clarification questions.";
   }
   return questions
-    .map((q, idx) => `${idx + 1}. [${q.priority}] ${q.question}`)
+    .map((q, idx) => {
+      const answer = questionAnswers?.[idx] ? String(questionAnswers[idx]).trim() : "";
+      const base = `${idx + 1}. [${q.priority}] ${q.question}`;
+      return answer ? `${base}\n   Answer: ${answer}` : base;
+    })
     .join("\n");
 }
 
 /**
  * Format the entire analysis (requirements, gaps, deliverables, questions, brief, checklist).
  */
-export function formatFullAnalysisForCopy(analysis, editableBrief, checklist) {
+export function formatFullAnalysisForCopy(
+  analysis,
+  editableBrief,
+  checklist,
+  questionAnswers = null
+) {
   if (!analysis) return "";
 
   const confirmed =
@@ -132,7 +141,7 @@ export function formatFullAnalysisForCopy(analysis, editableBrief, checklist) {
     deliverables,
     "",
     "## Clarification Questions",
-    formatQuestionsForCopy(analysis.clarification_questions),
+    formatQuestionsForCopy(analysis.clarification_questions, questionAnswers),
     "",
     formatBriefForCopy(editableBrief || analysis.project_brief),
     "",

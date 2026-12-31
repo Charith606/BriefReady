@@ -198,7 +198,12 @@ body {
 }
 
 @media print {
+  .topbar {
+    position: static;
+    border-bottom: 1px solid var(--border);
+  }
   .topbar-actions,
+  .workflow-bar,
   .workflow-strip,
   .no-print,
   .add-checklist-form,

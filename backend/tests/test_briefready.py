@@ -299,7 +299,27 @@ class BriefReadyBackendTests(unittest.TestCase):
 
     def test_verify_quote_in_request(self) -> None:
         self.assertTrue(verify_quote_in_request("clothing business", "Build a website for my clothing business."))
+        self.assertTrue(verify_quote_in_request('"modern"', "Build a modern website for my clothing business."))
         self.assertFalse(verify_quote_in_request("budget $5000", "Build a website for my clothing business."))
+
+    def test_checklist_downgrades_confirmed_without_verified_basis(self) -> None:
+        validated = validate_and_normalize_analysis(
+            {
+                "confirmed_requirements": [],
+                "deliverables": [],
+                "checklist": [{"text": "Launch payment gateway", "status": "confirmed"}],
+            },
+            "Build a website quickly.",
+        )
+        self.assertEqual(validated.checklist[0].status, "to_be_confirmed")
+
+    def test_cors_origins_strip_trailing_slash(self) -> None:
+        import os
+        from config import get_settings
+
+        with patch.dict(os.environ, {"CORS_ORIGINS": "https://example.vercel.app/, http://localhost:5173/"}):
+            s = get_settings()
+        self.assertEqual(s.cors_origins, ["https://example.vercel.app", "http://localhost:5173"])
 
 
 if __name__ == "__main__":

@@ -61,8 +61,26 @@ test("formatFullAnalysisForCopy includes all sections", () => {
     clarification_questions: [{ question: "What is the budget?", priority: "High" }],
     project_brief: { overview: "Website", timeline: "To be confirmed" },
   };
-  const output = formatFullAnalysisForCopy(analysis, analysis.project_brief, []);
+  const output = formatFullAnalysisForCopy(
+    analysis,
+    analysis.project_brief,
+    [],
+    { 0: "50,000 INR" }
+  );
   assert.match(output, /# BRIEFREADY FULL ANALYSIS/);
   assert.match(output, /Quote: "website"/);
   assert.match(output, /What is the budget\?/);
+  assert.match(output, /Answer: 50,000 INR/);
+});
+
+test("formatQuestionsForCopy appends client answers when provided", () => {
+  const questions = [
+    { question: "What is your target launch date?", priority: "High" },
+    { question: "Do you have brand colors?", priority: "Low" },
+  ];
+  const output = formatQuestionsForCopy(questions, { 0: "20 January" });
+  assert.equal(
+    output,
+    "1. [High] What is your target launch date?\n   Answer: 20 January\n2. [Low] Do you have brand colors?"
+  );
 });
