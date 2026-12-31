@@ -9,10 +9,12 @@ from ai_engine import (
     AIResponseParseError,
     AIServiceError,
     call_nvidia_nim,
+    call_synthesize_brief,
     validate_and_normalize_analysis,
+    validate_and_normalize_synthesis,
 )
 from config import get_settings
-from schemas import AnalyzeRequest, AnalyzeResponse
+from schemas import AnalyzeRequest, AnalyzeResponse, SynthesizeRequest, SynthesizeResponse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("briefready.api")
@@ -94,3 +96,29 @@ async def analyze_request(payload: AnalyzeRequest) -> AnalyzeResponse:
         len(validated.validation_warnings),
     )
     return validated
+
+
+@app.post("/api/synthesize", response_model=SynthesizeResponse)
+async def synthesize_brief(payload: SynthesizeRequest) -> SynthesizeResponse:
+    """Combine original client request and Q&A answers into a complete Project Brief."""
+    current_settings = get_settings()
+    qa_dicts = [pair.model_dump() for pair in payload.qa_pairs]
+    logger.info("Synthesizing brief with %d Q&A pairs", len(qa_dicts))
+
+    try:
+        raw_synthesis = await call_synthesize_brief(
+            payload.original_request, qa_dicts, current_settings
+        )
+        brief, checklist = validate_and_normalize_synthesis(raw_synthesis)
+    except AIConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AIServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except AIResponseParseError as exc:
+        logger.warning("Returning 502 due to AI synthesis parse error: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="The AI service returned an unreadable response. Please try again.",
+        ) from exc
+
+    return SynthesizeResponse(project_brief=brief, checklist=checklist)

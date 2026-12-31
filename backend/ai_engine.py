@@ -68,7 +68,8 @@ Return ONLY a valid JSON object (no markdown fences, no commentary) matching thi
   "clarification_questions": [
     {
       "question": "Specific question to ask the client",
-      "priority": "High | Medium | Low"
+      "priority": "High | Medium | Low",
+      "example": "Concrete example answer tailored to this client's request (e.g. 'Launch in 4 weeks with 5 pages: Home, Shop, Product, Cart, Contact')"
     }
   ],
   "project_brief": {
@@ -85,6 +86,36 @@ Return ONLY a valid JSON object (no markdown fences, no commentary) matching thi
   "checklist": [
     {
       "text": "Checklist item",
+      "status": "confirmed | to_be_confirmed"
+    }
+  ]
+}"""
+
+
+SYNTHESIZE_SYSTEM_PROMPT = """You are BriefReady, an expert project analyst helping turn a client's initial request AND their clarification answers into a complete, accurate, client-perspective Project Brief and Developer Checklist.
+
+Rules:
+1. Combine the original client request with all answered clarification questions into a clear, cohesive, developer-ready Project Brief written from the client's perspective.
+2. Only include facts explicitly stated in the original request or in the client's answers.
+3. For any field or decision where the client left the question unanswered or gave no information, keep it as "To be confirmed" (or list it under "pending_decisions"). Do NOT invent unstated facts.
+4. Generate a thorough, actionable Developer Checklist (`checklist`) covering confirmed deliverables/tasks (`status: "confirmed"`) and any remaining unresolved items (`status: "to_be_confirmed"`).
+
+Return ONLY a valid JSON object (no markdown fences, no commentary) matching this exact structure:
+{
+  "project_brief": {
+    "overview": "Clear, cohesive project overview combining request and answers",
+    "objectives": ["Objective 1", "Objective 2"],
+    "requirements": ["Confirmed requirement 1", "Confirmed requirement 2"],
+    "deliverables": ["Concrete deliverable 1", "Concrete deliverable 2"],
+    "constraints": ["Budget/tech/design constraint or 'To be confirmed'"],
+    "timeline": "Confirmed timeline/launch target or 'To be confirmed'",
+    "responsibilities": ["Client/developer responsibility or 'To be confirmed'"],
+    "acceptance_criteria": ["Definition of done / acceptance criteria or 'To be confirmed'"],
+    "pending_decisions": ["Any remaining unanswered decision or 'None — all key decisions confirmed'"]
+  },
+  "checklist": [
+    {
+      "text": "Actionable developer checklist item",
       "status": "confirmed | to_be_confirmed"
     }
   ]
@@ -320,7 +351,7 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
     questions_list: list[ClarificationQuestion] = []
     for entry in raw_data.get("clarification_questions") or []:
         if isinstance(entry, str) and entry.strip():
-            questions_list.append(ClarificationQuestion(question=entry.strip(), priority="Medium"))
+            questions_list.append(ClarificationQuestion(question=entry.strip(), priority="Medium", example=""))
         elif isinstance(entry, dict):
             question = str(entry.get("question", "")).strip()
             if question:
@@ -328,6 +359,7 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
                     ClarificationQuestion(
                         question=question,
                         priority=_normalize_priority(entry.get("priority")),  # type: ignore[arg-type]
+                        example=str(entry.get("example", "")).strip(),
                     )
                 )
 
@@ -444,11 +476,73 @@ def validate_and_normalize_analysis(raw_data: dict[str, Any], original_request: 
     )
 
 
-async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, Any]:
-    """Call the configured NVIDIA NIM OpenAI-compatible chat completions endpoint."""
+def validate_and_normalize_synthesis(raw_data: dict[str, Any]) -> tuple[ProjectBrief, list[ChecklistItem]]:
+    """Normalize the synthesized ProjectBrief and Checklist from AI output."""
+    raw_brief = raw_data.get("project_brief")
+    if not isinstance(raw_brief, dict):
+        raw_brief = {}
+
+    def _clean_list(items: list[str]) -> list[str]:
+        non_tbc = [x for x in items if x.lower() != "to be confirmed"]
+        return non_tbc if non_tbc else ["To be confirmed"]
+
+    project_brief = ProjectBrief(
+        overview=str(raw_brief.get("overview", "")).strip() or "To be confirmed",
+        objectives=_clean_list(_as_str_list(raw_brief.get("objectives"))),
+        requirements=_clean_list(_as_str_list(raw_brief.get("requirements"))),
+        deliverables=_clean_list(_as_str_list(raw_brief.get("deliverables"))),
+        constraints=_clean_list(_as_str_list(raw_brief.get("constraints"))),
+        timeline=str(raw_brief.get("timeline", "")).strip() or "To be confirmed",
+        responsibilities=_clean_list(_as_str_list(raw_brief.get("responsibilities"))),
+        acceptance_criteria=_clean_list(_as_str_list(raw_brief.get("acceptance_criteria"))),
+        pending_decisions=_clean_list(_as_str_list(raw_brief.get("pending_decisions"))),
+    )
+
+    checklist: list[ChecklistItem] = []
+    for idx, entry in enumerate(raw_data.get("checklist") or [], start=1):
+        if isinstance(entry, str) and entry.strip():
+            checklist.append(
+                ChecklistItem(
+                    id=f"chk-{idx}",
+                    text=entry.strip(),
+                    status="confirmed",
+                    completed=False,
+                )
+            )
+        elif isinstance(entry, dict):
+            text = str(entry.get("text") or entry.get("item") or "").strip()
+            if not text:
+                continue
+            raw_status = str(entry.get("status", "confirmed")).strip().lower()
+            status = "confirmed" if raw_status == "confirmed" else "to_be_confirmed"
+            checklist.append(
+                ChecklistItem(
+                    id=f"chk-{idx}",
+                    text=text,
+                    status=status,  # type: ignore[arg-type]
+                    completed=False,
+                )
+            )
+
+    if not checklist:
+        for idx, d in enumerate(project_brief.deliverables, start=1):
+            if d.lower() != "to be confirmed":
+                checklist.append(
+                    ChecklistItem(id=f"chk-{idx}", text=d, status="confirmed", completed=False)
+                )
+
+    return project_brief, checklist
+
+
+async def _call_chat_completions(
+    system_prompt: str,
+    user_prompt: str,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Call the configured OpenAI-compatible chat completions endpoint with retries."""
     if not settings.is_ai_configured:
         raise AIConfigurationError(
-            "NVIDIA NIM API is not configured. Set NVIDIA_API_KEY, NVIDIA_BASE_URL, and "
+            "AI API is not configured. Set NVIDIA_API_KEY, NVIDIA_BASE_URL, and "
             "NVIDIA_MODEL in backend/.env."
         )
 
@@ -457,20 +551,18 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
         "Authorization": f"Bearer {settings.nvidia_api_key}",
         "Content-Type": "application/json",
     }
-    payload = {
+    payload: dict[str, Any] = {
         "model": settings.nvidia_model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": f"Analyse this client project request:\n\n{request_text}",
-            },
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.1,
         "max_tokens": 4096,
         "response_format": {"type": "json_object"},
-        "chat_template_kwargs": {"enable_thinking": False},
     }
+    if "nvidia" in settings.nvidia_base_url.lower():
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
 
     timeout = httpx.Timeout(settings.nvidia_timeout_seconds, connect=15.0)
     max_attempts = 2
@@ -482,7 +574,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
                 response = await client.post(endpoint, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
             logger.warning(
-                "NVIDIA NIM request timed out after %.1fs (attempt %d/%d)",
+                "AI request timed out after %.1fs (attempt %d/%d)",
                 settings.nvidia_timeout_seconds,
                 attempt,
                 max_attempts,
@@ -493,7 +585,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
             raise AIServiceError("AI analysis timed out. Please try again.", status_code=504) from exc
         except httpx.RequestError as exc:
             logger.warning(
-                "NVIDIA NIM network error: %s (attempt %d/%d)",
+                "AI network error: %s (attempt %d/%d)",
                 type(exc).__name__,
                 attempt,
                 max_attempts,
@@ -505,7 +597,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
 
         if response.status_code in {502, 503, 504} and attempt < max_attempts:
             logger.warning(
-                "NVIDIA NIM returned HTTP %d on attempt %d/%d; retrying...",
+                "AI returned HTTP %d on attempt %d/%d; retrying...",
                 response.status_code,
                 attempt,
                 max_attempts,
@@ -514,7 +606,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
             continue
 
         if response.status_code >= 400:
-            logger.warning("NVIDIA NIM returned HTTP %d", response.status_code)
+            logger.warning("AI returned HTTP %d: %s", response.status_code, response.text[:200])
             raise AIServiceError(
                 f"AI service returned an error (HTTP {response.status_code}).",
                 status_code=502,
@@ -527,7 +619,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
             finish_reason = choice.get("finish_reason")
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             last_parse_error = AIResponseParseError("Unexpected response structure from AI service.")
-            logger.warning("NVIDIA NIM unexpected structure on attempt %d/%d", attempt, max_attempts)
+            logger.warning("AI unexpected structure on attempt %d/%d", attempt, max_attempts)
             if attempt < max_attempts:
                 await asyncio.sleep(1.0)
                 continue
@@ -538,7 +630,7 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
         except AIResponseParseError as exc:
             last_parse_error = exc
             logger.warning(
-                "NVIDIA NIM JSON parse failed (attempt %d/%d, finish_reason=%s, content_len=%d): %s",
+                "AI JSON parse failed (attempt %d/%d, finish_reason=%s, content_len=%d): %s",
                 attempt,
                 max_attempts,
                 finish_reason,
@@ -553,3 +645,34 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
     if last_parse_error is not None:
         raise last_parse_error
     raise AIResponseParseError("AI service returned no parseable response.")
+
+
+async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, Any]:
+    """Call the configured AI endpoint to analyze a client project request."""
+    return await _call_chat_completions(
+        SYSTEM_PROMPT,
+        f"Analyse this client project request:\n\n{request_text}",
+        settings,
+    )
+
+
+async def call_synthesize_brief(
+    original_request: str,
+    qa_pairs: list[dict[str, str]],
+    settings: Settings,
+) -> dict[str, Any]:
+    """Call the configured AI endpoint to combine original request and client Q&A into a brief."""
+    qa_lines = []
+    for idx, item in enumerate(qa_pairs, start=1):
+        q = item.get("question", "").strip()
+        a = item.get("answer", "").strip() or "Unanswered (To be confirmed)"
+        p = item.get("priority", "Medium")
+        qa_lines.append(f"{idx}. [{p}] Q: {q}\n   Client Answer: {a}")
+    qa_block = "\n".join(qa_lines) if qa_lines else "No clarification questions answered."
+
+    user_prompt = (
+        f"Original Client Request:\n\"\"\"{original_request}\"\"\"\n\n"
+        f"Client Clarification Questions & Answers:\n{qa_block}\n\n"
+        "Combine these into the complete, client-perspective Project Brief and Developer Checklist."
+    )
+    return await _call_chat_completions(SYNTHESIZE_SYSTEM_PROMPT, user_prompt, settings)

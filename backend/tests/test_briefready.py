@@ -321,6 +321,59 @@ class BriefReadyBackendTests(unittest.TestCase):
             s = get_settings()
         self.assertEqual(s.cors_origins, ["https://example.vercel.app", "http://localhost:5173"])
 
+    def test_clarification_question_example_and_synthesize_endpoint(self) -> None:
+        validated = validate_and_normalize_analysis(
+            {
+                "clarification_questions": [
+                    {
+                        "question": "What is your target launch date?",
+                        "priority": "High",
+                        "example": "e.g., Launch MVP in 4 weeks",
+                    }
+                ]
+            },
+            "Build a website quickly.",
+        )
+        self.assertEqual(validated.clarification_questions[0].example, "e.g., Launch MVP in 4 weeks")
+
+        synth_payload = {
+            "project_brief": {
+                "overview": "A 5-page clothing storefront launching in 4 weeks.",
+                "objectives": ["Sell seasonal apparel online"],
+                "requirements": ["Responsive storefront"],
+                "deliverables": ["5-page website with checkout"],
+                "constraints": ["Budget $2,000"],
+                "timeline": "4 weeks",
+                "responsibilities": ["Client provides product photos"],
+                "acceptance_criteria": ["Mobile-friendly checkout passes test order"],
+                "pending_decisions": ["None"],
+            },
+            "checklist": [
+                {"text": "Build 5-page responsive storefront", "status": "confirmed"},
+            ],
+        }
+        with patch("main.get_settings", return_value=_configured_settings()), patch(
+            "httpx.AsyncClient.post",
+            new=AsyncMock(return_value=_mock_nim_http_response(synth_payload)),
+        ):
+            res = self.client.post(
+                "/api/synthesize",
+                json={
+                    "original_request": "Build a modern website for my clothing business quickly.",
+                    "qa_pairs": [
+                        {
+                            "question": "What is your target launch date?",
+                            "priority": "High",
+                            "answer": "4 weeks",
+                        }
+                    ],
+                },
+            )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["project_brief"]["timeline"], "4 weeks")
+        self.assertEqual(data["checklist"][0]["text"], "Build 5-page responsive storefront")
+
 
 if __name__ == "__main__":
     unittest.main()
