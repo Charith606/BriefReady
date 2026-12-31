@@ -1,17 +1,63 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   formatBriefForCopy,
   formatChecklistForCopy,
-  formatFullAnalysisForCopy,
   formatQuestionsForCopy,
 } from "./utils/formatters";
 import { downloadBriefPdf } from "./utils/pdfExport";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const MAX_CHARS = 10000;
-const STORAGE_KEY = "briefready_session_v1";
+const STORAGE_KEY = "briefready_session_v2";
+const THEME_KEY = "briefready_theme_v2";
+
 const SAMPLE_REQUEST =
   "Build a modern website for my clothing business quickly. It should have all necessary features and look attractive.";
+
+const SUGGESTIONS = [
+  {
+    title: "Purpose & Target Audience",
+    hint: "Who will use the website/app and what is the main goal?",
+    snippet: "Target audience: [describe users]. Main goal: [e.g., online sales / bookings / showcase].",
+  },
+  {
+    title: "Pages & Core Features",
+    hint: "List specific pages (Home, Shop, Cart, Contact) and actions.",
+    snippet: "Required pages & features: [e.g., Home, Catalog, Product details, Cart, Contact form].",
+  },
+  {
+    title: "Design Style & References",
+    hint: "Share 1-2 reference links, brand colors, or layout style.",
+    snippet: "Design style: [minimalist / bold], brand colors: [#...], reference site: [URL].",
+  },
+  {
+    title: "Content & Asset Ownership",
+    hint: "Who provides text, product photos, logo, and domain?",
+    snippet: "Content ownership: [Client will provide logo, text, and product photos].",
+  },
+  {
+    title: "Timeline & Launch Date",
+    hint: "Specify exact launch date or milestone deadlines.",
+    snippet: "Target launch date: [e.g., within 4 weeks / by DD Month].",
+  },
+  {
+    title: "Budget & Revision Limits",
+    hint: "Mention budget range and expected number of design revisions.",
+    snippet: "Budget range: [e.g., $1,500 - $2,500] with [2] rounds of revisions.",
+  },
+  {
+    title: "Hosting & Integrations",
+    hint: "Payments (Stripe/Razorpay), CMS, analytics, or hosting preference.",
+    snippet: "Integrations & hosting: [e.g., Stripe checkout, Google Analytics, deploy on Vercel].",
+  },
+];
+
+const THEMES = [
+  { id: "daylight", label: "Clean Daylight" },
+  { id: "midnight", label: "Midnight Indigo" },
+  { id: "emerald", label: "Emerald Studio" },
+  { id: "violet", label: "Cyber Violet" },
+];
 
 function isValidAnalysisShape(data) {
   return Boolean(
@@ -36,6 +82,7 @@ function loadSavedSession() {
     if (!parsed || typeof parsed !== "object") return null;
     const validAnalysis = isValidAnalysisShape(parsed.analysis) ? parsed.analysis : null;
     return {
+      page: typeof parsed.page === "number" && parsed.page >= 1 && parsed.page <= 4 ? parsed.page : 1,
       requestText: typeof parsed.requestText === "string" ? parsed.requestText : "",
       analysis: validAnalysis,
       editableBrief:
@@ -70,10 +117,21 @@ function fromLines(text) {
 
 export default function App() {
   const [savedSession] = useState(() => loadSavedSession());
+  const [page, setPage] = useState(() => savedSession?.page || 1);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return window.localStorage.getItem(THEME_KEY) || "daylight";
+    } catch {
+      return "daylight";
+    }
+  });
+
   const [requestText, setRequestText] = useState(() => savedSession?.requestText || "");
-  const [loading, setLoading] = useState(false);
+  const [loadingAnalyze, setLoadingAnalyze] = useState(false);
+  const [loadingSynthesize, setLoadingSynthesize] = useState(false);
   const [error, setError] = useState("");
   const [health, setHealth] = useState({ status: "checking", aiConfigured: null });
+
   const [analysis, setAnalysis] = useState(() => savedSession?.analysis || null);
   const [editableBrief, setEditableBrief] = useState(() => savedSession?.editableBrief || null);
   const [checklist, setChecklist] = useState(() =>
@@ -82,15 +140,27 @@ export default function App() {
   const [questionAnswers, setQuestionAnswers] = useState(
     () => savedSession?.questionAnswers || {}
   );
-  const [answersAppliedMsg, setAnswersAppliedMsg] = useState("");
   const [newChecklistText, setNewChecklistText] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
+  const wheelLockRef = useRef(false);
 
+  // Apply theme to root document
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Persist session state
   useEffect(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
+          page,
           requestText,
           analysis,
           editableBrief,
@@ -99,10 +169,11 @@ export default function App() {
         })
       );
     } catch {
-      // Ignore storage quota or private-mode errors
+      // ignore
     }
-  }, [requestText, analysis, editableBrief, checklist, questionAnswers]);
+  }, [page, requestText, analysis, editableBrief, checklist, questionAnswers]);
 
+  // Backend health check
   useEffect(() => {
     let active = true;
     let retryTimer = null;
@@ -135,11 +206,30 @@ export default function App() {
     };
   }, []);
 
-  const scrollToSection = (sectionId) => {
-    const el = document.getElementById(sectionId);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+  // Scroll-up/down gesture on Intro page (Page 1 -> Page 2)
+  useEffect(() => {
+    if (page !== 1) return undefined;
+
+    const handleWheel = (e) => {
+      if (wheelLockRef.current) return;
+      if (Math.abs(e.deltaY) > 25) {
+        wheelLockRef.current = true;
+        setPage(2);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        setTimeout(() => {
+          wheelLockRef.current = false;
+        }, 650);
+      }
+    };
+
+    window.addEventListener("wheel", handleWheel, { passive: true });
+    return () => window.removeEventListener("wheel", handleWheel);
+  }, [page]);
+
+  const goToPage = (targetPage) => {
+    setError("");
+    setPage(targetPage);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const showCopiedFeedback = (key) => {
@@ -149,147 +239,120 @@ export default function App() {
     }, 1800);
   };
 
-  const handleCopy = async (text, key) => {
+  const copyText = async (text, key) => {
     try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-        showCopiedFeedback(key);
-        return;
-      }
-      throw new Error("Clipboard API unavailable");
+      await navigator.clipboard.writeText(text);
+      showCopiedFeedback(key);
     } catch {
-      try {
-        const helper = document.createElement("textarea");
-        helper.value = text;
-        helper.setAttribute("readonly", "");
-        helper.style.position = "fixed";
-        helper.style.opacity = "0";
-        document.body.appendChild(helper);
-        helper.select();
-        const ok = document.execCommand("copy");
-        document.body.removeChild(helper);
-        if (ok) {
-          showCopiedFeedback(key);
-          return;
-        }
-      } catch {
-        // Fall through to manual copy notice
-      }
-      setError("Clipboard copy failed. Please copy the text manually.");
+      const el = document.createElement("textarea");
+      el.value = text;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand("copy");
+      document.body.removeChild(el);
+      showCopiedFeedback(key);
     }
   };
 
-  const handleAnalyze = async (e) => {
-    e.preventDefault();
-    if (loading) return;
-
-    const trimmed = requestText.trim();
-    if (!trimmed) {
-      setError("Please paste a client project request before analysing.");
-      return;
-    }
-    if (trimmed.length > MAX_CHARS) {
-      setError(`Request exceeds maximum length of ${MAX_CHARS.toLocaleString()} characters.`);
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
-    try {
-      const response = await fetch(`${API_BASE}/api/analyze`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request_text: trimmed }),
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const message =
-          typeof data.detail === "string"
-            ? data.detail
-            : Array.isArray(data.detail) && data.detail[0]?.msg
-              ? data.detail[0].msg
-              : "Failed to analyse project request.";
-        throw new Error(message);
-      }
-
-      setHealth({ status: "online", aiConfigured: true });
-      setAnalysis(data);
-      setEditableBrief(data.project_brief);
-      setChecklist(data.checklist || []);
-      setQuestionAnswers({});
-      setAnswersAppliedMsg("");
-    } catch (err) {
-      const msg =
-        err instanceof TypeError && /fetch/i.test(err.message)
-          ? "Cannot reach the BriefReady backend right now. If it is waking up, please wait a few seconds and try again."
-          : err.message || "An unexpected error occurred while analysing the request.";
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
+  const handleAppendSuggestion = (snippet) => {
+    setRequestText((prev) => {
+      const trimmed = prev.trim();
+      const next = trimmed ? `${trimmed}\n${snippet}` : snippet;
+      return next.slice(0, MAX_CHARS);
+    });
   };
 
-  const handleReset = () => {
+  const handleClearReset = () => {
     setRequestText("");
     setAnalysis(null);
     setEditableBrief(null);
     setChecklist([]);
     setQuestionAnswers({});
-    setAnswersAppliedMsg("");
-    setNewChecklistText("");
     setError("");
-    setCopiedKey("");
+    setNewChecklistText("");
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
-      // Ignore storage errors
+      // ignore
     }
   };
 
-  const handleAnalyzeAnother = () => {
-    setAnalysis(null);
-    setEditableBrief(null);
-    setChecklist([]);
-    setQuestionAnswers({});
-    setAnswersAppliedMsg("");
-    setNewChecklistText("");
+  // Step 2 -> Step 3: Analyse client request
+  const handleAnalyzeRequest = async () => {
+    const cleaned = requestText.trim();
+    if (cleaned.length < 3) {
+      setError("Please enter at least 3 characters describing the client's project request.");
+      return;
+    }
+
+    setLoadingAnalyze(true);
     setError("");
-    setCopiedKey("");
-    scrollToSection("section-input");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_text: cleaned }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to analyse request.");
+      }
+
+      setAnalysis(data);
+      setEditableBrief(data.project_brief);
+      setChecklist(Array.isArray(data.checklist) ? data.checklist : []);
+      setQuestionAnswers({});
+      goToPage(3);
+    } catch (err) {
+      setError(err.message || "Something went wrong while analysing the request.");
+    } finally {
+      setLoadingAnalyze(false);
+    }
   };
 
-  const handleApplyAnswersToBrief = () => {
-    if (!analysis || !editableBrief) return;
-    const entries = analysis.clarification_questions
-      .map((q, idx) => ({
-        question: q.question,
-        answer: (questionAnswers[idx] || "").trim(),
-      }))
-      .filter((entry) => entry.answer.length > 0);
+  // Step 3 -> Step 4: Combine original prompt + client Q&A into full Project Brief
+  const handleAnalyzeQuestions = async () => {
+    if (!analysis) return;
 
-    if (entries.length === 0) return;
+    setLoadingSynthesize(true);
+    setError("");
 
-    const clarifiedLines = entries.map(
-      (entry) => `[Client Clarified] ${entry.question} -> ${entry.answer}`
-    );
+    const qaPairs = (analysis.clarification_questions || []).map((q, idx) => ({
+      question: q.question,
+      priority: q.priority || "Medium",
+      answer: (questionAnswers[idx] || "").trim(),
+    }));
 
-    setEditableBrief((prev) => {
-      if (!prev) return prev;
-      const existing = (prev.requirements || []).filter(
-        (r) => r.toLowerCase() !== "to be confirmed" && !r.startsWith("[Client Clarified]")
-      );
-      return {
-        ...prev,
-        requirements: [...existing, ...clarifiedLines],
-      };
-    });
-    setAnswersAppliedMsg(`Applied ${entries.length} client answer(s) to the Editable Project Brief.`);
+    try {
+      const res = await fetch(`${API_BASE}/api/synthesize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          original_request: analysis.original_request,
+          qa_pairs: qaPairs,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to generate combined project brief.");
+      }
+
+      setEditableBrief(data.project_brief);
+      setChecklist(Array.isArray(data.checklist) ? data.checklist : []);
+      goToPage(4);
+    } catch (err) {
+      setError(err.message || "Something went wrong while combining your answers.");
+    } finally {
+      setLoadingSynthesize(false);
+    }
   };
 
   const updateBriefField = (field, value) => {
-    setEditableBrief((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setEditableBrief((prev) => ({
+      ...(prev || {}),
+      [field]: value,
+    }));
   };
 
   const toggleChecklistItem = (id) => {
@@ -306,770 +369,722 @@ export default function App() {
     setChecklist((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const addChecklistItem = (e) => {
-    e.preventDefault();
-    const cleaned = newChecklistText.trim();
-    if (!cleaned) return;
+  const addChecklistItem = () => {
+    const trimmed = newChecklistText.trim();
+    if (!trimmed) return;
     setChecklist((prev) => [
       ...prev,
       {
         id: `chk-${Date.now()}`,
-        text: cleaned,
-        status: "to_be_confirmed",
+        text: trimmed,
+        status: "confirmed",
         completed: false,
       },
     ]);
     setNewChecklistText("");
   };
 
+  const handleDownloadPdf = async () => {
+    await downloadBriefPdf({
+      brief: editableBrief,
+      checklist,
+      analysis,
+      questionAnswers,
+    });
+  };
+
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <img
-              src="/triforge-logo.png"
-              alt="TRIFORGE Logo"
-              className="brand-logo"
-            />
-            <div>
-              <h1 className="brand-title">BriefReady <span className="badge badge-neutral">by TRIFORGE</span></h1>
-              <p className="brand-subtitle">
-                Turn vague client requests into evidence-backed project briefs
-              </p>
+      {/* Top Navigation */}
+      <header className="top-nav">
+        <div className="top-nav-inner">
+          <button type="button" className="brand" onClick={() => goToPage(1)}>
+            <img src="/briefready-logo.jpg" alt="Brief Ready Logo" className="brand-logo" />
+            <div className="brand-text">
+              <span className="brand-name">Brief Ready</span>
+              <span className="brand-sub">by Team TRIFORGE</span>
             </div>
-          </div>
+          </button>
 
-          <div className="topbar-actions">
-            <span
-              className={`status-pill ${
-                health.status === "online" && health.aiConfigured
-                  ? "ok"
-                  : health.status === "checking"
-                    ? ""
-                    : "warn"
-              }`}
-            >
-              <span className="status-dot" />
-              {health.status === "checking" && "Checking backend..."}
-              {health.status === "online" &&
-                health.aiConfigured &&
-                "Backend & AI Ready"}
-              {health.status === "online" &&
-                !health.aiConfigured &&
-                "Backend Online (AI Key Missing)"}
-              {health.status === "offline" && "Backend Offline"}
-            </span>
-            {analysis && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    handleCopy(
-                      formatFullAnalysisForCopy(
-                        analysis,
-                        editableBrief,
-                        checklist,
-                        questionAnswers
-                      ),
-                      "full-analysis"
-                    )
-                  }
-                >
-                  {copiedKey === "full-analysis" ? "Copied Analysis!" : "Copy Full Analysis"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleAnalyzeAnother}
-                >
-                  Analyse Another
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="workflow-bar no-print">
-          <nav className="workflow-strip" aria-label="BriefReady workflow steps">
+          <nav className="step-pills" aria-label="Workflow Steps">
             <button
               type="button"
-              className={`workflow-pill ${!analysis ? "active" : ""}`}
-              onClick={() => scrollToSection("section-input")}
+              className={`step-pill ${page === 1 ? "active" : "done"}`}
+              onClick={() => goToPage(1)}
             >
-              <span className="workflow-step-num">1</span>
-              <span>Paste Client Request</span>
+              1. Intro
             </button>
             <button
               type="button"
-              className={`workflow-pill ${analysis ? "active" : ""}`}
-              onClick={() => scrollToSection("section-analysis")}
-              disabled={!analysis}
+              className={`step-pill ${page === 2 ? "active" : analysis ? "done" : ""}`}
+              onClick={() => goToPage(2)}
             >
-              <span className="workflow-step-num">2</span>
-              <span>Review Quotes &amp; Gaps</span>
+              2. Client Request
             </button>
             <button
               type="button"
-              className={`workflow-pill ${analysis ? "active" : ""}`}
-              onClick={() => scrollToSection("section-questions")}
+              className={`step-pill ${page === 3 ? "active" : editableBrief && page > 3 ? "done" : ""}`}
               disabled={!analysis}
+              onClick={() => analysis && goToPage(3)}
             >
-              <span className="workflow-step-num">3</span>
-              <span>Answer &amp; Edit Brief</span>
+              3. Questions & Examples
             </button>
             <button
               type="button"
-              className={`workflow-pill ${analysis ? "active" : ""}`}
-              onClick={() => scrollToSection("section-brief")}
-              disabled={!analysis}
+              className={`step-pill ${page === 4 ? "active" : ""}`}
+              disabled={!editableBrief}
+              onClick={() => editableBrief && goToPage(4)}
             >
-              <span className="workflow-step-num">4</span>
-              <span>Copy or Save PDF</span>
+              4. Project Brief & PDF
             </button>
           </nav>
+
+          <div className="nav-controls">
+            <select
+              aria-label="Select Theme"
+              className="theme-select"
+              value={theme}
+              onChange={(e) => setTheme(e.target.value)}
+            >
+              {THEMES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Theme: {t.label}
+                </option>
+              ))}
+            </select>
+
+            <span className="status-dot" title="Backend AI status">
+              <span
+                className={`dot ${
+                  health.status === "online" && health.aiConfigured
+                    ? "online"
+                    : health.status === "offline"
+                      ? "offline"
+                      : ""
+                }`}
+              />
+              {health.status === "online" && health.aiConfigured
+                ? "AI Ready"
+                : health.status === "offline"
+                  ? "Backend Offline"
+                  : "Checking AI"}
+            </span>
+          </div>
         </div>
       </header>
 
-      <main className="main-container">
-        <section id="section-input" className="card no-print scroll-target" aria-labelledby="input-heading">
-          <div className="card-header">
+      {/* PAGE 1: FULL-SCREEN INTRO */}
+      {page === 1 && (
+        <main key="page-1" className="page-container hero-page">
+          <div className="hero-grid">
             <div>
-              <h2 id="input-heading" className="card-title">
-                Client Project Request
-              </h2>
-              <p className="card-desc">
-                Paste the original email, chat message, or brief. BriefReady never treats
-                assumptions as confirmed requirements.
+              <div className="hero-badge">Client-to-Developer Alignment Engine</div>
+              <h1 className="hero-title">
+                Turn Vague Client Ideas into <span>Brief Ready</span> Specs.
+              </h1>
+              <p className="hero-desc">
+                Brief Ready sits right between the client and the freelancer or development
+                organization. Paste any raw client message, let AI separate confirmed facts from
+                ambiguous wording, answer smart guided questions with tailored examples, and export a
+                crystal-clear Project Brief &amp; Developer Checklist PDF—without guesswork.
               </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setRequestText(SAMPLE_REQUEST);
-                setError("");
-              }}
-              disabled={loading}
-            >
-              Load Sample Request
-            </button>
-          </div>
-
-          <form onSubmit={handleAnalyze}>
-            <textarea
-              className="request-textarea"
-              value={requestText}
-              onChange={(e) => setRequestText(e.target.value)}
-              placeholder='Paste a vague client request here... e.g., "Build a modern website for my clothing business quickly. It should have all necessary features and look attractive."'
-              maxLength={MAX_CHARS + 500}
-              aria-label="Client project request"
-              disabled={loading}
-            />
-
-            <div className="input-footer">
-              <span
-                className={`char-counter ${
-                  requestText.length > MAX_CHARS ? "limit" : ""
-                }`}
-              >
-                {requestText.length.toLocaleString()} / {MAX_CHARS.toLocaleString()} characters
-              </span>
-
-              <div className="btn-row">
+              <div className="hero-actions">
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={handleReset}
-                  disabled={loading || (!requestText && !analysis)}
+                  className="btn"
+                  onClick={() => {
+                    setRequestText(SAMPLE_REQUEST);
+                    goToPage(2);
+                  }}
                 >
-                  Clear / Reset
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={loading || !requestText.trim()}
-                >
-                  {loading ? "Analysing Request..." : "Analyse Request"}
+                  Try With Sample Request
                 </button>
               </div>
             </div>
-          </form>
-        </section>
 
-        {error && (
-          <div className="alert alert-error" role="alert">
-            <div>
-              <strong>Analysis Error:</strong> {error}
+            <div className="hero-visual-card" aria-label="Brief Ready Workflow Visual">
+              <div className="flow-node">
+                <div className="flow-node-title">1. Raw Client Message</div>
+                <div className="flow-node-body">
+                  &ldquo;Build a modern website for my clothing business quickly with all necessary
+                  features.&rdquo;
+                </div>
+              </div>
+              <div className="flow-arrow">&darr; Brief Ready AI Enhancer &darr;</div>
+              <div className="flow-node highlight">
+                <div className="flow-node-title">2. Evidence + Smart Questions</div>
+                <div className="flow-node-body">
+                  Quotes confirmed facts, flags vague words (&ldquo;modern&rdquo;, &ldquo;quickly&rdquo;),
+                  and asks missing developer questions with tailored examples.
+                </div>
+              </div>
+              <div className="flow-arrow">&darr;</div>
+              <div className="flow-node">
+                <div className="flow-node-title">3. Developer-Ready Brief &amp; PDF</div>
+                <div className="flow-node-body">
+                  Editable Project Brief + tickable Developer Checklist + verbatim client Q&amp;A
+                  exported cleanly to PDF.
+                </div>
+              </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setError("")}
-            >
-              Dismiss
+          </div>
+
+          <div className="hero-bottom-bar">
+            <button type="button" className="scroll-hint" onClick={() => goToPage(2)}>
+              Scroll down/up or click Get Started to continue &darr;
+            </button>
+            <button type="button" className="btn btn-blue" onClick={() => goToPage(2)}>
+              Get Started &rarr;
             </button>
           </div>
-        )}
+        </main>
+      )}
 
-        {loading && (
-          <section className="card loading-box" aria-live="polite">
-            <div className="spinner" />
-            <div>
-              <strong>Analysing client request...</strong>
-              <p className="card-desc">
-                Extracting confirmed quotes, flagging ambiguous wording, and identifying missing
-                decisions.
-              </p>
-            </div>
-          </section>
-        )}
-
-        {!loading && !analysis && (
-          <section className="empty-state">
-            <h2 className="card-title" style={{ justifyContent: "center" }}>
-              Ready to audit a client request
-            </h2>
-            <p className="card-desc">
-              Paste a message above or click <strong>Load Sample Request</strong> to see how
-              BriefReady separates facts from assumptions.
+      {/* PAGE 2: CLIENT PROJECT REQUEST */}
+      {page === 2 && (
+        <main key="page-2" className="page-container request-page">
+          <div className="section-header">
+            <h2 className="section-title">Client Project Request</h2>
+            <p className="section-sub">
+              Brief Ready acts as the bridge between client and developer. Paste the client&apos;s
+              request below—or click any suggestion on the left to include key details.
             </p>
-            <div className="empty-steps">
-              <div className="step-box">
-                <div className="step-num">Step 1</div>
-                <h4>Evidence-Backed Facts</h4>
-                <p>Every confirmed requirement is tied to an exact quote from the client.</p>
-              </div>
-              <div className="step-box">
-                <div className="step-num">Step 2</div>
-                <h4>Spot Vague & Missing Info</h4>
-                <p>Ambiguous words and omitted decisions (budget, deadline) are flagged.</p>
-              </div>
-              <div className="step-box">
-                <div className="step-num">Step 3</div>
-                <h4>Edit & Copy Brief</h4>
-                <p>Refine the structured brief, checklist, and client questions in seconds.</p>
-              </div>
-            </div>
-          </section>
-        )}
+          </div>
 
-        {!loading && analysis && (
-          <>
-            {analysis.validation_warnings?.length > 0 && (
-              <div className="alert alert-warn" role="status">
-                <div>
-                  <strong>Evidence Verification Notice:</strong>{" "}
-                  {analysis.validation_warnings.length} AI claim(s) lacked a matching verbatim
-                  quotation in the original request and were automatically downgraded or removed.
-                </div>
-              </div>
-            )}
-
-            <section id="section-analysis" className="analysis-grid scroll-target" aria-label="Analysis results">
-              {/* 1. CONFIRMED REQUIREMENTS */}
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h3 className="card-title">
-                      Confirmed Requirements
-                      <span className="badge badge-confirmed">
-                        {analysis.confirmed_requirements.length}
-                      </span>
-                    </h3>
-                    <p className="card-desc">
-                      Explicitly stated facts backed by exact client quotes.
-                    </p>
-                  </div>
-                </div>
-                {analysis.confirmed_requirements.length === 0 ? (
-                  <p className="card-desc">
-                    No explicitly confirmed requirements were found with verifiable quotes.
-                  </p>
-                ) : (
-                  <ul className="item-list">
-                    {analysis.confirmed_requirements.map((req, idx) => (
-                      <li key={idx} className="item-card">
-                        <p className="item-title">{req.item}</p>
-                        <blockquote className="item-quote">"{req.evidence}"</blockquote>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* 2. UNCLEAR REQUIREMENTS */}
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h3 className="card-title">
-                      Unclear Requirements
-                      <span className="badge badge-unclear">
-                        {analysis.unclear_requirements.length}
-                      </span>
-                    </h3>
-                    <p className="card-desc">
-                      Vague or subjective terms that require clarification.
-                    </p>
-                  </div>
-                </div>
-                {analysis.unclear_requirements.length === 0 ? (
-                  <p className="card-desc">No unclear wording detected.</p>
-                ) : (
-                  <ul className="item-list">
-                    {analysis.unclear_requirements.map((item, idx) => (
-                      <li key={idx} className="item-card">
-                        <p className="item-title">{item.item}</p>
-                        {item.evidence && (
-                          <blockquote className="item-quote">"{item.evidence}"</blockquote>
-                        )}
-                        <p className="item-reason">{item.reason}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* 3. MISSING DECISIONS */}
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h3 className="card-title">
-                      Missing Decisions
-                      <span className="badge badge-missing">
-                        {analysis.missing_decisions.length}
-                      </span>
-                    </h3>
-                    <p className="card-desc">
-                      Important project details not provided (marked as missing, not confirmed).
-                    </p>
-                  </div>
-                </div>
-                {analysis.missing_decisions.length === 0 ? (
-                  <p className="card-desc">No missing decisions identified.</p>
-                ) : (
-                  <ul className="item-list">
-                    {analysis.missing_decisions.map((item, idx) => (
-                      <li key={idx} className="item-card">
-                        <div className="question-row">
-                          <p className="item-title">{item.item}</p>
-                          <span className="badge badge-missing">Missing</span>
-                        </div>
-                        <p className="item-reason">{item.reason}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* 4. DELIVERABLES */}
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h3 className="card-title">
-                      Deliverables
-                      <span className="badge badge-deliverable">
-                        {analysis.deliverables.length}
-                      </span>
-                    </h3>
-                    <p className="card-desc">
-                      Explicitly stated deliverables vs. suggested items needing confirmation.
-                    </p>
-                  </div>
-                </div>
-                {analysis.deliverables.length === 0 ? (
-                  <p className="card-desc">No explicit deliverables stated.</p>
-                ) : (
-                  <ul className="item-list">
-                    {analysis.deliverables.map((deliv, idx) => (
-                      <li key={idx} className="item-card">
-                        <div className="question-row">
-                          <p className="item-title">{deliv.item}</p>
-                          <span
-                            className={`badge ${
-                              deliv.status === "confirmed"
-                                ? "badge-confirmed"
-                                : "badge-unclear"
-                            }`}
-                          >
-                            {deliv.status.replaceAll("_", " ")}
-                          </span>
-                        </div>
-                        {deliv.evidence && (
-                          <blockquote className="item-quote">"{deliv.evidence}"</blockquote>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* 5. CLARIFICATION QUESTIONS */}
-              <div id="section-questions" className="card span-2 scroll-target">
-                <div className="card-header">
-                  <div>
-                    <h3 className="card-title">
-                      Clarification Questions for Client
-                      <span className="badge badge-neutral">
-                        {analysis.clarification_questions.length}
-                      </span>
-                    </h3>
-                    <p className="card-desc">
-                      Prioritised by delivery impact. Copy individual questions or the full list.
-                    </p>
-                  </div>
-                  <div className="btn-row">
+          <div className="request-layout">
+            {/* Left Side: Compact 2-Column Suggestions List Box */}
+            <aside className="glass-card anim-card" style={{ padding: "1.1rem" }}>
+              <h3 style={{ margin: 0, fontSize: "1rem" }}>Include These Details</h3>
+              <p style={{ margin: "0.25rem 0 0", fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                Click any item to add a prompt template:
+              </p>
+              <ul className="suggestions-list">
+                {SUGGESTIONS.map((s) => (
+                  <li key={s.title}>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() =>
-                        handleCopy(
-                          formatQuestionsForCopy(
-                            analysis.clarification_questions,
-                            questionAnswers
-                          ),
-                          "all-questions"
-                        )
-                      }
+                      className="suggestion-item"
+                      onClick={() => handleAppendSuggestion(s.snippet)}
                     >
-                      {copiedKey === "all-questions" ? "Copied!" : "Copy All Questions"}
+                      <span className="suggestion-title">+ {s.title}</span>
+                      <span className="suggestion-hint">{s.hint}</span>
                     </button>
-                    {Object.values(questionAnswers).some((v) => v && v.trim()) && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={handleApplyAnswersToBrief}
-                      >
-                        Apply Answers to Brief
-                      </button>
-                    )}
-                  </div>
+                  </li>
+                ))}
+              </ul>
+            </aside>
+
+            {/* Right Side: Paragraph Input Box */}
+            <section className="glass-card anim-card-delay" style={{ display: "flex", flexDirection: "column" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: "0.75rem",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                }}
+              >
+                <label htmlFor="client-request-input" style={{ fontWeight: 700, fontSize: "1rem" }}>
+                  Paste Client Message / Brief Data
+                </label>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setRequestText(SAMPLE_REQUEST)}
+                  >
+                    Load Sample Request
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={handleClearReset}>
+                    Clear / Reset
+                  </button>
                 </div>
-
-                {answersAppliedMsg && (
-                  <p className="card-desc" style={{ color: "var(--emerald)", marginBottom: "10px" }}>
-                    {answersAppliedMsg}
-                  </p>
-                )}
-
-                {analysis.clarification_questions.length === 0 ? (
-                  <p className="card-desc">No clarification questions generated.</p>
-                ) : (
-                  <ul className="item-list">
-                    {analysis.clarification_questions.map((q, idx) => (
-                      <li key={idx} className="item-card">
-                        <div className="question-row">
-                          <div>
-                            <span
-                              className={`badge ${
-                                q.priority === "High"
-                                  ? "badge-missing"
-                                  : q.priority === "Medium"
-                                    ? "badge-unclear"
-                                    : "badge-neutral"
-                              }`}
-                              style={{ marginRight: "8px" }}
-                            >
-                              {q.priority}
-                            </span>
-                            <span style={{ fontSize: "14px", fontWeight: 500 }}>
-                              {q.question}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => handleCopy(q.question, `q-${idx}`)}
-                          >
-                            {copiedKey === `q-${idx}` ? "Copied!" : "Copy"}
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          className="answer-input no-print"
-                          maxLength={1000}
-                          placeholder="Optional: type client answer here to merge into brief..."
-                          value={questionAnswers[idx] || ""}
-                          onChange={(e) =>
-                            setQuestionAnswers((prev) => ({ ...prev, [idx]: e.target.value }))
-                          }
-                          aria-label={`Answer for question ${idx + 1}`}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
+
+              <textarea
+                id="client-request-input"
+                rows={9}
+                style={{ flex: 1, minHeight: "200px" }}
+                maxLength={MAX_CHARS}
+                placeholder="Example: Build a modern website for my clothing business quickly. It should have all necessary features and look attractive..."
+                value={requestText}
+                onChange={(e) => setRequestText(e.target.value)}
+              />
+
+              <div className="request-footer">
+                <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                  {requestText.length.toLocaleString()} / {MAX_CHARS.toLocaleString()} characters
+                </span>
+
+                <div style={{ display: "flex", gap: "0.75rem" }}>
+                  <button type="button" className="btn" onClick={() => goToPage(1)}>
+                    &larr; Back
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-blue"
+                    disabled={loadingAnalyze || requestText.trim().length < 3}
+                    onClick={handleAnalyzeRequest}
+                  >
+                    {loadingAnalyze ? "Analysing with AI..." : "Analyse Request"}
+                  </button>
+                </div>
+              </div>
+
+              {error && <div className="error-banner">{error}</div>}
             </section>
+          </div>
+        </main>
+      )}
 
-            {/* D. EDITABLE PROJECT BRIEF */}
-            {editableBrief && (
-              <section id="section-brief" className="card scroll-target" aria-labelledby="brief-heading">
-                <div className="card-header">
-                  <div>
-                    <h2 id="brief-heading" className="card-title">
-                      Editable Project Brief
-                    </h2>
-                    <p className="card-desc">
-                      Unresolved details remain marked as "To be confirmed" until the client
-                      responds. Edit any field below before copying.
+      {/* PAGE 3: AI ANALYSIS & CLARIFICATION QUESTIONS WITH EXAMPLES */}
+      {page === 3 && analysis && (
+        <main key="page-3" className="page-container">
+          <div className="section-header">
+            <h2 className="section-title">AI Analysis &amp; Clarification Questions</h2>
+            <p className="section-sub">
+              Review what was confirmed vs. unclear or missing, then answer the questions below using
+              the AI-tailored examples as a guide.
+            </p>
+          </div>
+
+          {/* Original Client Request in Cement Box */}
+          <div
+            className="anim-card"
+            style={{
+              background: "#cbd5e1",
+              color: "#0f172a",
+              border: "1px solid #94a3b8",
+              borderRadius: "14px",
+              padding: "0.85rem 1.1rem",
+              marginBottom: "1.25rem",
+              fontSize: "0.92rem",
+              lineHeight: 1.55,
+            }}
+          >
+            <strong style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              Client&apos;s Original Request (Verbatim)
+            </strong>
+            <span style={{ fontStyle: "italic" }}>&ldquo;{analysis.original_request}&rdquo;</span>
+          </div>
+
+          {/* Evidence Summary Grid */}
+          <div className="summary-grid anim-card">
+            <div className="summary-box">
+              <h4>
+                Confirmed Requirements
+                <span className="badge badge-low">{analysis.confirmed_requirements.length}</span>
+              </h4>
+              {analysis.confirmed_requirements.length === 0 ? (
+                <p style={{ fontSize: "0.85rem", color: "var(--text-muted)", margin: 0 }}>
+                  No explicit requirements confirmed yet.
+                </p>
+              ) : (
+                <ul style={{ paddingLeft: "1.1rem", margin: 0, fontSize: "0.86rem" }}>
+                  {analysis.confirmed_requirements.map((c, idx) => (
+                    <li key={idx} style={{ marginBottom: "0.45rem" }}>
+                      <div>{c.item}</div>
+                      {c.evidence && <span className="quote-chip">&ldquo;{c.evidence}&rdquo;</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="summary-box">
+              <h4>
+                Unclear Wording
+                <span className="badge badge-medium">{analysis.unclear_requirements.length}</span>
+              </h4>
+              {analysis.unclear_requirements.length === 0 ? (
+                <p style={{ fontSize: "0.85rem", color: "var(--text-muted)", margin: 0 }}>
+                  No ambiguous phrases flagged.
+                </p>
+              ) : (
+                <ul style={{ paddingLeft: "1.1rem", margin: 0, fontSize: "0.86rem" }}>
+                  {analysis.unclear_requirements.map((u, idx) => (
+                    <li key={idx} style={{ marginBottom: "0.45rem" }}>
+                      <div>
+                        <strong>{u.item}</strong>: {u.reason}
+                      </div>
+                      {u.evidence && <span className="quote-chip">&ldquo;{u.evidence}&rdquo;</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="summary-box">
+              <h4>
+                Missing Decisions
+                <span className="badge badge-high">{analysis.missing_decisions.length}</span>
+              </h4>
+              {analysis.missing_decisions.length === 0 ? (
+                <p style={{ fontSize: "0.85rem", color: "var(--text-muted)", margin: 0 }}>
+                  No missing decisions detected.
+                </p>
+              ) : (
+                <ul style={{ paddingLeft: "1.1rem", margin: 0, fontSize: "0.86rem" }}>
+                  {analysis.missing_decisions.map((m, idx) => (
+                    <li key={idx} style={{ marginBottom: "0.45rem" }}>
+                      <strong>{m.item}</strong> — {m.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Clarification Questions with AI Examples */}
+          <section className="glass-card anim-card-delay">
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "1rem",
+                flexWrap: "wrap",
+                gap: "0.5rem",
+              }}
+            >
+              <h3 style={{ margin: 0 }}>
+                Questions for the Client ({analysis.clarification_questions.length})
+              </h3>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  copyText(
+                    formatQuestionsForCopy(analysis.clarification_questions, questionAnswers),
+                    "questions"
+                  )
+                }
+              >
+                {copiedKey === "questions" ? "Copied Questions!" : "Copy All Questions"}
+              </button>
+            </div>
+
+            {analysis.clarification_questions.map((q, idx) => {
+              const priorityClass =
+                q.priority === "High"
+                  ? "badge-high"
+                  : q.priority === "Low"
+                    ? "badge-low"
+                    : "badge-medium";
+              return (
+                <div key={idx} className="question-card">
+                  <div className="question-top">
+                    <p className="question-title">
+                      {idx + 1}. {q.question}
                     </p>
-                  </div>
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => window.print()}
-                    >
-                      Print
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        try {
-                          downloadBriefPdf({
-                            brief: editableBrief,
-                            checklist,
-                            analysis,
-                            questionAnswers,
-                          });
-                          showCopiedFeedback("pdf");
-                        } catch {
-                          setError("PDF download failed. You can still use Print or Copy Entire Brief.");
-                        }
-                      }}
-                    >
-                      {copiedKey === "pdf" ? "PDF Downloaded!" : "Download PDF"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() =>
-                        handleCopy(
-                          formatBriefForCopy(editableBrief, analysis.original_request),
-                          "brief"
-                        )
-                      }
-                    >
-                      {copiedKey === "brief" ? "Copied Brief!" : "Copy Entire Brief"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="brief-grid">
-                  <div className="field-group full">
-                    <label className="field-label" htmlFor="brief-overview">
-                      Project Overview
-                    </label>
-                    <textarea
-                      id="brief-overview"
-                      className="field-textarea"
-                      value={editableBrief.overview}
-                      onChange={(e) => updateBriefField("overview", e.target.value)}
-                    />
+                    <span className={`badge ${priorityClass}`}>{q.priority}</span>
                   </div>
 
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-objectives">
-                      Project Objectives (one per line)
-                    </label>
-                    <textarea
-                      id="brief-objectives"
-                      className="field-textarea"
-                      value={toLines(editableBrief.objectives)}
-                      onChange={(e) => updateBriefField("objectives", fromLines(e.target.value))}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-requirements">
-                      Confirmed Requirements (one per line)
-                    </label>
-                    <textarea
-                      id="brief-requirements"
-                      className="field-textarea"
-                      value={toLines(editableBrief.requirements)}
-                      onChange={(e) => updateBriefField("requirements", fromLines(e.target.value))}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-deliverables">
-                      Deliverables (one per line)
-                    </label>
-                    <textarea
-                      id="brief-deliverables"
-                      className="field-textarea"
-                      value={toLines(editableBrief.deliverables)}
-                      onChange={(e) => updateBriefField("deliverables", fromLines(e.target.value))}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-constraints">
-                      Constraints (one per line)
-                    </label>
-                    <textarea
-                      id="brief-constraints"
-                      className="field-textarea"
-                      value={toLines(editableBrief.constraints)}
-                      onChange={(e) => updateBriefField("constraints", fromLines(e.target.value))}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-timeline">
-                      Timeline
-                    </label>
-                    <input
-                      id="brief-timeline"
-                      className="field-input"
-                      value={editableBrief.timeline}
-                      onChange={(e) => updateBriefField("timeline", e.target.value)}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-responsibilities">
-                      Responsibilities (one per line)
-                    </label>
-                    <textarea
-                      id="brief-responsibilities"
-                      className="field-textarea"
-                      value={toLines(editableBrief.responsibilities)}
-                      onChange={(e) =>
-                        updateBriefField("responsibilities", fromLines(e.target.value))
-                      }
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-acceptance">
-                      Acceptance Criteria (one per line)
-                    </label>
-                    <textarea
-                      id="brief-acceptance"
-                      className="field-textarea"
-                      value={toLines(editableBrief.acceptance_criteria)}
-                      onChange={(e) =>
-                        updateBriefField("acceptance_criteria", fromLines(e.target.value))
-                      }
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="brief-pending">
-                      Items Requiring Confirmation (one per line)
-                    </label>
-                    <textarea
-                      id="brief-pending"
-                      className="field-textarea"
-                      value={toLines(editableBrief.pending_decisions)}
-                      onChange={(e) =>
-                        updateBriefField("pending_decisions", fromLines(e.target.value))
-                      }
-                    />
-                  </div>
-                </div>
-              </section>
-            )}
-
-            {/* E. DELIVERABLES CHECKLIST */}
-            <section className="card" aria-labelledby="checklist-heading">
-              <div className="card-header">
-                <div>
-                  <h2 id="checklist-heading" className="card-title">
-                    Deliverables & Confirmation Checklist
-                  </h2>
-                  <p className="card-desc">
-                    Track confirmed deliverables separately from unresolved items.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => handleCopy(formatChecklistForCopy(checklist), "checklist")}
-                >
-                  {copiedKey === "checklist" ? "Copied Checklist!" : "Copy Checklist"}
-                </button>
-              </div>
-
-              <div className="item-list">
-                {checklist.length === 0 ? (
-                  <p className="card-desc">No checklist items yet. Add one below.</p>
-                ) : (
-                  checklist.map((item) => (
-                    <div key={item.id} className="checklist-row">
-                      <input
-                        type="checkbox"
-                        checked={item.completed}
-                        onChange={() => toggleChecklistItem(item.id)}
-                        aria-label={`Mark "${item.text}" completed`}
-                      />
-                      <input
-                        type="text"
-                        className={`checklist-text ${item.completed ? "done" : ""}`}
-                        value={item.text}
-                        onChange={(e) => updateChecklistText(item.id, e.target.value)}
-                        aria-label="Checklist item text"
-                      />
-                      <span
-                        className={`badge ${
-                          item.status === "confirmed" ? "badge-confirmed" : "badge-unclear"
-                        }`}
-                      >
-                        {item.status === "confirmed" ? "Confirmed" : "To be confirmed"}
+                  {q.example && (
+                    <div className="example-box">
+                      <span>
+                        <strong>Example:</strong> {q.example}
                       </span>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => removeChecklistItem(item.id)}
+                        className="btn btn-sm"
+                        onClick={() =>
+                          setQuestionAnswers((prev) => ({
+                            ...prev,
+                            [idx]: q.example.replace(/^e\.g\.,?\s*/i, ""),
+                          }))
+                        }
                       >
-                        Remove
+                        Use Example
                       </button>
                     </div>
-                  ))
-                )}
+                  )}
+
+                  <textarea
+                    rows={2}
+                    placeholder="Type client's answer here (leave blank to mark as 'To be confirmed')..."
+                    value={questionAnswers[idx] || ""}
+                    onChange={(e) =>
+                      setQuestionAnswers((prev) => ({ ...prev, [idx]: e.target.value }))
+                    }
+                  />
+                </div>
+              );
+            })}
+
+            {error && <div className="error-banner">{error}</div>}
+
+            <div className="action-row-right">
+              <button type="button" className="btn" onClick={() => goToPage(2)}>
+                &larr; Back
+              </button>
+              <button
+                type="button"
+                className="btn btn-blue"
+                disabled={loadingSynthesize}
+                onClick={handleAnalyzeQuestions}
+              >
+                {loadingSynthesize ? "Generating Project Brief..." : "Analyse Questions & Build Brief"}
+              </button>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {/* PAGE 4: EDITABLE PROJECT BRIEF, DEVELOPER CHECKLIST & PDF EXPORT */}
+      {page === 4 && editableBrief && analysis && (
+        <main key="page-4" className="page-container">
+          <div className="section-header">
+            <h2 className="section-title">Final Project Brief &amp; Developer Checklist</h2>
+            <p className="section-sub">
+              AI has combined your original request and client answers from the client&apos;s
+              perspective. Feel free to edit any section before downloading the PDF.
+            </p>
+          </div>
+
+          {/* Editable Brief Sections */}
+          <section className="glass-card anim-card" style={{ marginBottom: "1.5rem" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "1rem",
+                flexWrap: "wrap",
+                gap: "0.5rem",
+              }}
+            >
+              <h3 style={{ margin: 0 }}>Editable Project Brief</h3>
+              <button
+                type="button"
+                className="btn btn-sm no-print"
+                onClick={() =>
+                  copyText(formatBriefForCopy(editableBrief, analysis.original_request), "brief")
+                }
+              >
+                {copiedKey === "brief" ? "Copied Brief!" : "Copy Brief"}
+              </button>
+            </div>
+
+            <div className="brief-grid">
+              <div className="brief-field full-span">
+                <label htmlFor="brief-overview">1. Project Overview</label>
+                <textarea
+                  id="brief-overview"
+                  rows={3}
+                  value={editableBrief.overview || ""}
+                  onChange={(e) => updateBriefField("overview", e.target.value)}
+                />
               </div>
 
-              <form className="add-checklist-form" onSubmit={addChecklistItem}>
+              <div className="brief-field">
+                <label htmlFor="brief-objectives">2. Project Objectives (one per line)</label>
+                <textarea
+                  id="brief-objectives"
+                  rows={4}
+                  value={toLines(editableBrief.objectives)}
+                  onChange={(e) => updateBriefField("objectives", fromLines(e.target.value))}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-requirements">3. Confirmed Requirements (one per line)</label>
+                <textarea
+                  id="brief-requirements"
+                  rows={4}
+                  value={toLines(editableBrief.requirements)}
+                  onChange={(e) => updateBriefField("requirements", fromLines(e.target.value))}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-deliverables">4. Deliverables (one per line)</label>
+                <textarea
+                  id="brief-deliverables"
+                  rows={4}
+                  value={toLines(editableBrief.deliverables)}
+                  onChange={(e) => updateBriefField("deliverables", fromLines(e.target.value))}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-constraints">5. Constraints (one per line)</label>
+                <textarea
+                  id="brief-constraints"
+                  rows={4}
+                  value={toLines(editableBrief.constraints)}
+                  onChange={(e) => updateBriefField("constraints", fromLines(e.target.value))}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-timeline">6. Timeline</label>
+                <input
+                  id="brief-timeline"
+                  type="text"
+                  value={editableBrief.timeline || ""}
+                  onChange={(e) => updateBriefField("timeline", e.target.value)}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-responsibilities">7. Responsibilities (one per line)</label>
+                <textarea
+                  id="brief-responsibilities"
+                  rows={3}
+                  value={toLines(editableBrief.responsibilities)}
+                  onChange={(e) => updateBriefField("responsibilities", fromLines(e.target.value))}
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-acceptance">8. Acceptance Criteria (one per line)</label>
+                <textarea
+                  id="brief-acceptance"
+                  rows={3}
+                  value={toLines(editableBrief.acceptance_criteria)}
+                  onChange={(e) =>
+                    updateBriefField("acceptance_criteria", fromLines(e.target.value))
+                  }
+                />
+              </div>
+
+              <div className="brief-field">
+                <label htmlFor="brief-pending">9. Items Requiring Confirmation (one per line)</label>
+                <textarea
+                  id="brief-pending"
+                  rows={3}
+                  value={toLines(editableBrief.pending_decisions)}
+                  onChange={(e) =>
+                    updateBriefField("pending_decisions", fromLines(e.target.value))
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Developer Checklist */}
+          <section className="glass-card anim-card-delay" style={{ marginBottom: "1.5rem" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "1rem",
+                flexWrap: "wrap",
+                gap: "0.5rem",
+              }}
+            >
+              <h3 style={{ margin: 0 }}>Developer Checklist</h3>
+              <button
+                type="button"
+                className="btn btn-sm no-print"
+                onClick={() => copyText(formatChecklistForCopy(checklist), "checklist")}
+              >
+                {copiedKey === "checklist" ? "Copied Checklist!" : "Copy Checklist"}
+              </button>
+            </div>
+
+            {checklist.map((item) => (
+              <div key={item.id} className="checklist-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(item.completed)}
+                  onChange={() => toggleChecklistItem(item.id)}
+                  aria-label={`Mark ${item.text} complete`}
+                />
                 <input
                   type="text"
-                  className="field-input"
-                  maxLength={300}
-                  placeholder="Add a custom checklist item..."
-                  value={newChecklistText}
-                  onChange={(e) => setNewChecklistText(e.target.value)}
+                  value={item.text}
+                  onChange={(e) => updateChecklistText(item.id, e.target.value)}
+                  style={{
+                    textDecoration: item.completed ? "line-through" : "none",
+                    opacity: item.completed ? 0.7 : 1,
+                  }}
                 />
-                <button type="submit" className="btn btn-secondary">
-                  Add Item
+                <span className={`badge ${item.status === "confirmed" ? "badge-low" : "badge-medium"}`}>
+                  {item.status === "confirmed" ? "Confirmed" : "To be confirmed"}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm no-print"
+                  onClick={() => removeChecklistItem(item.id)}
+                >
+                  Remove
                 </button>
-              </form>
-            </section>
+              </div>
+            ))}
 
-            <section className="card" aria-labelledby="verbatim-heading">
-              <div className="card-header">
+            <div className="no-print" style={{ display: "flex", gap: "0.65rem", marginTop: "0.85rem" }}>
+              <input
+                type="text"
+                placeholder="Add a custom developer checklist task..."
+                value={newChecklistText}
+                onChange={(e) => setNewChecklistText(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addChecklistItem()}
+              />
+              <button type="button" className="btn" onClick={addChecklistItem}>
+                + Add Task
+              </button>
+            </div>
+          </section>
+
+          {/* Original Request & Q&A Preview */}
+          <section className="glass-card" style={{ marginBottom: "1.5rem" }}>
+            <h3 style={{ marginTop: 0 }}>Original Client Request &amp; Q&amp;A Record</h3>
+            <div
+              style={{
+                background: "#cbd5e1",
+                color: "#0f172a",
+                border: "1px solid #94a3b8",
+                borderRadius: "12px",
+                padding: "0.9rem 1.1rem",
+                fontStyle: "italic",
+                marginBottom: "1rem",
+                lineHeight: 1.55,
+              }}
+            >
+              &ldquo;{analysis.original_request}&rdquo;
+            </div>
+            {analysis.clarification_questions.map((q, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: "0.6rem 0",
+                  borderTop: "1px solid var(--border)",
+                  fontSize: "0.9rem",
+                }}
+              >
                 <div>
-                  <h2 id="verbatim-heading" className="card-title">
-                    Client's Original Request (Direct Quotes)
-                  </h2>
-                  <p className="card-desc">
-                    Preserved verbatim for 100% traceability and zero loss of original intent.
-                  </p>
+                  <strong>
+                    Q{idx + 1} [{q.priority}]:
+                  </strong>{" "}
+                  {q.question}
+                </div>
+                <div style={{ color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                  <strong>Answer:</strong>{" "}
+                  {(questionAnswers[idx] || "").trim() || "Not answered yet (To be confirmed)"}
                 </div>
               </div>
-              <blockquote className="verbatim-box">{analysis.original_request}</blockquote>
-            </section>
-          </>
-        )}
-      </main>
+            ))}
+          </section>
 
-      <footer className="footer">
-        BriefReady MVP · CodePulse Hackathon (Team TRIFORGE) · Assumptions are never presented as
-        confirmed requirements.
-      </footer>
+          {/* Bottom PDF / Print / Back Actions */}
+          <div className="action-row-right no-print">
+            <button type="button" className="btn" onClick={() => goToPage(3)}>
+              &larr; Back
+            </button>
+            <button type="button" className="btn" onClick={() => window.print()}>
+              Print Brief
+            </button>
+            <button type="button" className="btn btn-blue" onClick={handleDownloadPdf}>
+              Download AI Brief Ready PDF
+            </button>
+          </div>
+        </main>
+      )}
     </div>
   );
 }

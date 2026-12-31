@@ -64,6 +64,32 @@ class ClarificationQuestion(BaseModel):
 
     question: str
     priority: Literal["High", "Medium", "Low"] = "Medium"
+    example: str = ""
+
+
+class QuestionAnswerPair(BaseModel):
+    """A clarification question paired with the client's answer."""
+
+    question: str
+    priority: Literal["High", "Medium", "Low"] = "Medium"
+    answer: str = ""
+
+
+class SynthesizeRequest(BaseModel):
+    """Payload to combine original request and client Q&A into a full project brief."""
+
+    original_request: str
+    qa_pairs: list[QuestionAnswerPair] = Field(default_factory=list)
+
+    @field_validator("original_request")
+    @classmethod
+    def validate_original_request(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) < 3:
+            raise ValueError("Original request is too short.")
+        if len(cleaned) > 10000:
+            raise ValueError("Original request exceeds maximum length.")
+        return cleaned
 
 
 class ProjectBrief(BaseModel):
@@ -109,3 +135,10 @@ class AnalyzeResponse(BaseModel):
     project_brief: ProjectBrief = Field(default_factory=ProjectBrief)
     checklist: list[ChecklistItem] = Field(default_factory=list)
     validation_warnings: list[ValidationWarning] = Field(default_factory=list)
+
+
+class SynthesizeResponse(BaseModel):
+    """Combined project brief and developer checklist generated from request + Q&A."""
+
+    project_brief: ProjectBrief = Field(default_factory=ProjectBrief)
+    checklist: list[ChecklistItem] = Field(default_factory=list)
