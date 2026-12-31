@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import GuidedTour from "./components/GuidedTour";
 import {
   formatBriefForCopy,
   formatChecklistForCopy,
   formatQuestionsForCopy,
 } from "./utils/formatters";
-import { downloadBriefPdf } from "./utils/pdfExport";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const MAX_CHARS = 10000;
@@ -53,10 +53,64 @@ const SUGGESTIONS = [
 ];
 
 const THEMES = [
-  { id: "daylight", label: "Clean Daylight" },
-  { id: "midnight", label: "Midnight Indigo" },
-  { id: "emerald", label: "Emerald Studio" },
-  { id: "violet", label: "Cyber Violet" },
+  { id: "daylight", label: "Light" },
+  { id: "midnight", label: "Dark" },
+  { id: "emerald", label: "Forest" },
+  { id: "violet", label: "Plum" },
+];
+
+const TOUR_STEPS = [
+  {
+    page: 2,
+    targetId: "client-request-input",
+    title: "Sample Client Message Loaded",
+    description:
+      "We pasted a typical vague client message here. Review or edit it, then click Continue.",
+  },
+  {
+    page: 2,
+    targetId: "tour-suggestions-panel",
+    title: "Include Key Scope Details",
+    description:
+      "Hover or click any item on the left to append prompt templates, or click Continue to proceed.",
+  },
+  {
+    page: 2,
+    targetId: "tour-analyze-btn",
+    title: "Run AI Analysis",
+    description:
+      "Click the highlighted Analyse Request button (or Continue) to separate confirmed facts from vague wording.",
+    nextLabel: "Run Analysis →",
+  },
+  {
+    page: 3,
+    targetId: "tour-summary-grid",
+    title: "Facts vs. Unclear Wording",
+    description:
+      "Confirmed items quote the client's exact words. Vague words like 'modern' or 'quickly' are flagged.",
+  },
+  {
+    page: 3,
+    targetId: "tour-questions-section",
+    title: "Answer or Use Tailored Examples",
+    description:
+      "Type client answers or click 'Use Example' on any question to see how the brief adapts.",
+  },
+  {
+    page: 3,
+    targetId: "tour-build-brief-btn",
+    title: "Generate Final Project Brief",
+    description:
+      "Click the highlighted button (or Continue) to build your editable Project Brief and Developer Checklist.",
+    nextLabel: "Build Brief →",
+  },
+  {
+    page: 4,
+    targetId: "tour-download-pdf-btn",
+    title: "Edit, Check Off & Export PDF",
+    description:
+      "Edit any field, tick off developer tasks, and click Download PDF to export your final handoff document.",
+  },
 ];
 
 function isValidAnalysisShape(data) {
@@ -142,7 +196,8 @@ export default function App() {
   );
   const [newChecklistText, setNewChecklistText] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
-  const wheelLockRef = useRef(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
 
   // Apply theme to root document
   useEffect(() => {
@@ -206,30 +261,61 @@ export default function App() {
     };
   }, []);
 
-  // Scroll-up/down gesture on Intro page (Page 1 -> Page 2)
-  useEffect(() => {
-    if (page !== 1) return undefined;
-
-    const handleWheel = (e) => {
-      if (wheelLockRef.current) return;
-      if (Math.abs(e.deltaY) > 25) {
-        wheelLockRef.current = true;
-        setPage(2);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        setTimeout(() => {
-          wheelLockRef.current = false;
-        }, 650);
-      }
-    };
-
-    window.addEventListener("wheel", handleWheel, { passive: true });
-    return () => window.removeEventListener("wheel", handleWheel);
-  }, [page]);
-
   const goToPage = (targetPage) => {
     setError("");
     setPage(targetPage);
+    if (tourActive && TOUR_STEPS[tourStepIndex]?.page !== targetPage) {
+      setTourActive(false);
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const startGuidedTour = () => {
+    if (page === 1) {
+      if (!requestText.trim()) setRequestText(SAMPLE_REQUEST);
+      setError("");
+      setPage(2);
+      setTourStepIndex(0);
+      setTourActive(true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (page === 2) {
+      if (!requestText.trim()) setRequestText(SAMPLE_REQUEST);
+      setTourStepIndex(0);
+      setTourActive(true);
+      return;
+    }
+    if (page === 3 && analysis) {
+      setTourStepIndex(3);
+      setTourActive(true);
+      return;
+    }
+    if (page === 4 && editableBrief) {
+      setTourStepIndex(6);
+      setTourActive(true);
+    }
+  };
+
+  const handleTourNext = () => {
+    const current = TOUR_STEPS[tourStepIndex];
+    if (!current) {
+      setTourActive(false);
+      return;
+    }
+    if (current.targetId === "tour-analyze-btn") {
+      handleAnalyzeRequest();
+      return;
+    }
+    if (current.targetId === "tour-build-brief-btn") {
+      handleAnalyzeQuestions();
+      return;
+    }
+    if (tourStepIndex >= TOUR_STEPS.length - 1) {
+      setTourActive(false);
+      return;
+    }
+    setTourStepIndex((prev) => prev + 1);
   };
 
   const showCopiedFeedback = (key) => {
@@ -281,6 +367,7 @@ export default function App() {
   const handleAnalyzeRequest = async () => {
     const cleaned = requestText.trim();
     if (cleaned.length < 3) {
+      setTourActive(false);
       setError("Please enter at least 3 characters describing the client's project request.");
       return;
     }
@@ -303,8 +390,14 @@ export default function App() {
       setEditableBrief(data.project_brief);
       setChecklist(Array.isArray(data.checklist) ? data.checklist : []);
       setQuestionAnswers({});
-      goToPage(3);
+      setError("");
+      setPage(3);
+      if (tourActive) {
+        setTourStepIndex(3);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
+      setTourActive(false);
       setError(err.message || "Something went wrong while analysing the request.");
     } finally {
       setLoadingAnalyze(false);
@@ -340,8 +433,14 @@ export default function App() {
 
       setEditableBrief(data.project_brief);
       setChecklist(Array.isArray(data.checklist) ? data.checklist : []);
-      goToPage(4);
+      setError("");
+      setPage(4);
+      if (tourActive) {
+        setTourStepIndex(6);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
+      setTourActive(false);
       setError(err.message || "Something went wrong while combining your answers.");
     } finally {
       setLoadingSynthesize(false);
@@ -385,12 +484,17 @@ export default function App() {
   };
 
   const handleDownloadPdf = async () => {
-    await downloadBriefPdf({
-      brief: editableBrief,
-      checklist,
-      analysis,
-      questionAnswers,
-    });
+    try {
+      const { downloadBriefPdf } = await import("./utils/pdfExport");
+      await downloadBriefPdf({
+        brief: editableBrief,
+        checklist,
+        analysis,
+        questionAnswers,
+      });
+    } catch (err) {
+      setError(err?.message || "Failed to export PDF. Please try again.");
+    }
   };
 
   return (
@@ -440,6 +544,15 @@ export default function App() {
           </nav>
 
           <div className="nav-controls">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={startGuidedTour}
+              title="Start interactive step-by-step guide"
+            >
+              Guide
+            </button>
+
             <select
               aria-label="Select Theme"
               className="theme-select"
@@ -473,28 +586,34 @@ export default function App() {
         </div>
       </header>
 
-      {/* PAGE 1: FULL-SCREEN INTRO */}
+      {/* PAGE 1: INTRO */}
       {page === 1 && (
         <main key="page-1" className="page-container hero-page">
           <div className="hero-grid">
             <div>
-              <div className="hero-badge">Client-to-Developer Alignment Engine</div>
+              <div className="hero-badge">For freelancers &amp; small dev teams</div>
               <h1 className="hero-title">
-                Turn Vague Client Ideas into <span>Brief Ready</span> Specs.
+                Turn vague client messages into <span>clear project briefs.</span>
               </h1>
               <p className="hero-desc">
-                Brief Ready sits right between the client and the freelancer or development
-                organization. Paste any raw client message, let AI separate confirmed facts from
-                ambiguous wording, answer smart guided questions with tailored examples, and export a
-                crystal-clear Project Brief &amp; Developer Checklist PDF—without guesswork.
+                Paste any rough email or chat message from a client. Brief Ready separates confirmed
+                facts from unclear wording, drafts practical follow-up questions with examples, and
+                builds an editable project brief and checklist you can share or save as a PDF.
               </p>
               <div className="hero-actions">
+                <button type="button" className="btn btn-blue" onClick={() => goToPage(2)}>
+                  Get Started &rarr;
+                </button>
                 <button
                   type="button"
                   className="btn"
                   onClick={() => {
                     setRequestText(SAMPLE_REQUEST);
-                    goToPage(2);
+                    setError("");
+                    setPage(2);
+                    setTourStepIndex(0);
+                    setTourActive(true);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
                 >
                   Try With Sample Request
@@ -502,41 +621,57 @@ export default function App() {
               </div>
             </div>
 
-            <div className="hero-visual-card" aria-label="Brief Ready Workflow Visual">
+            <div className="hero-visual-card" aria-label="How Brief Ready works">
+              <div className="flow-header">How it works</div>
               <div className="flow-node">
-                <div className="flow-node-title">1. Raw Client Message</div>
+                <div className="flow-node-title">1. Client message</div>
                 <div className="flow-node-body">
                   &ldquo;Build a modern website for my clothing business quickly with all necessary
                   features.&rdquo;
                 </div>
               </div>
-              <div className="flow-arrow">&darr; Brief Ready AI Enhancer &darr;</div>
+              <div className="flow-connector" aria-hidden="true" />
               <div className="flow-node highlight">
-                <div className="flow-node-title">2. Evidence + Smart Questions</div>
+                <div className="flow-node-title">2. Review facts &amp; gaps</div>
                 <div className="flow-node-body">
-                  Quotes confirmed facts, flags vague words (&ldquo;modern&rdquo;, &ldquo;quickly&rdquo;),
-                  and asks missing developer questions with tailored examples.
+                  Quotes confirmed details, flags vague terms like &ldquo;modern&rdquo; or
+                  &ldquo;quickly&rdquo;, and lists questions to ask the client.
                 </div>
               </div>
-              <div className="flow-arrow">&darr;</div>
+              <div className="flow-connector" aria-hidden="true" />
               <div className="flow-node">
-                <div className="flow-node-title">3. Developer-Ready Brief &amp; PDF</div>
+                <div className="flow-node-title">3. Editable brief &amp; PDF</div>
                 <div className="flow-node-body">
-                  Editable Project Brief + tickable Developer Checklist + verbatim client Q&amp;A
-                  exported cleanly to PDF.
+                  Edit every section, check off tasks, keep the client&apos;s original words, and
+                  export to PDF.
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="hero-bottom-bar">
-            <button type="button" className="scroll-hint" onClick={() => goToPage(2)}>
-              Scroll down/up or click Get Started to continue &darr;
-            </button>
-            <button type="button" className="btn btn-blue" onClick={() => goToPage(2)}>
-              Get Started &rarr;
-            </button>
-          </div>
+          <section className="hero-pillars" aria-label="Core Guarantees">
+            <div className="pillar-card">
+              <h3 className="pillar-title">1. Evidence-Backed Only</h3>
+              <p className="pillar-desc">
+                Every confirmed item quotes the client&apos;s exact words so assumptions never slip
+                into scope.
+              </p>
+            </div>
+            <div className="pillar-card">
+              <h3 className="pillar-title">2. Vague Terms Flagged</h3>
+              <p className="pillar-desc">
+                Ambiguous phrases like &ldquo;modern&rdquo; or &ldquo;quickly&rdquo; become
+                concrete questions with tailored examples.
+              </p>
+            </div>
+            <div className="pillar-card">
+              <h3 className="pillar-title">3. Client-Ready PDF Export</h3>
+              <p className="pillar-desc">
+                Review answers, edit the brief, tick off developer tasks, and download a clean
+                handoff PDF.
+              </p>
+            </div>
+          </section>
         </main>
       )}
 
@@ -553,7 +688,7 @@ export default function App() {
 
           <div className="request-layout">
             {/* Left Side: Compact 2-Column Suggestions List Box */}
-            <aside className="glass-card anim-card" style={{ padding: "1.1rem" }}>
+            <aside id="tour-suggestions-panel" className="glass-card anim-card" style={{ padding: "1.1rem" }}>
               <h3 style={{ margin: 0, fontSize: "1rem" }}>Include These Details</h3>
               <p style={{ margin: "0.25rem 0 0", fontSize: "0.8rem", color: "var(--text-muted)" }}>
                 Click any item to add a prompt template:
@@ -623,6 +758,7 @@ export default function App() {
                     &larr; Back
                   </button>
                   <button
+                    id="tour-analyze-btn"
                     type="button"
                     className="btn btn-blue"
                     disabled={loadingAnalyze || requestText.trim().length < 3}
@@ -639,39 +775,32 @@ export default function App() {
         </main>
       )}
 
-      {/* PAGE 3: AI ANALYSIS & CLARIFICATION QUESTIONS WITH EXAMPLES */}
+      {/* PAGE 3: ANALYSIS & CLARIFICATION QUESTIONS WITH EXAMPLES */}
       {page === 3 && analysis && (
         <main key="page-3" className="page-container">
           <div className="section-header">
-            <h2 className="section-title">AI Analysis &amp; Clarification Questions</h2>
+            <h2 className="section-title">Analysis &amp; Clarification Questions</h2>
             <p className="section-sub">
-              Review what was confirmed vs. unclear or missing, then answer the questions below using
-              the AI-tailored examples as a guide.
+              Review what was confirmed versus unclear or missing, then record the client&apos;s
+              answers below. Unanswered items stay marked &ldquo;To be confirmed&rdquo;.
             </p>
           </div>
 
-          {/* Original Client Request in Cement Box */}
-          <div
-            className="anim-card"
-            style={{
-              background: "#cbd5e1",
-              color: "#0f172a",
-              border: "1px solid #94a3b8",
-              borderRadius: "14px",
-              padding: "0.85rem 1.1rem",
-              marginBottom: "1.25rem",
-              fontSize: "0.92rem",
-              lineHeight: 1.55,
-            }}
-          >
-            <strong style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-              Client&apos;s Original Request (Verbatim)
-            </strong>
+          {analysis.validation_warnings?.length > 0 && (
+            <div className="warn-banner" role="status">
+              <strong>Evidence check:</strong> {analysis.validation_warnings.length} item(s) lacked
+              an exact quote in the original request and were downgraded or removed.
+            </div>
+          )}
+
+          {/* Original Client Request */}
+          <div className="verbatim-quote-box" style={{ marginBottom: "1.25rem" }}>
+            <span className="verbatim-quote-label">Client&apos;s Original Request (Verbatim)</span>
             <span style={{ fontStyle: "italic" }}>&ldquo;{analysis.original_request}&rdquo;</span>
           </div>
 
           {/* Evidence Summary Grid */}
-          <div className="summary-grid anim-card">
+          <div id="tour-summary-grid" className="summary-grid anim-card">
             <div className="summary-box">
               <h4>
                 Confirmed Requirements
@@ -738,7 +867,7 @@ export default function App() {
           </div>
 
           {/* Clarification Questions with AI Examples */}
-          <section className="glass-card anim-card-delay">
+          <section id="tour-questions-section" className="glass-card anim-card-delay">
             <div
               style={{
                 display: "flex",
@@ -821,6 +950,7 @@ export default function App() {
                 &larr; Back
               </button>
               <button
+                id="tour-build-brief-btn"
                 type="button"
                 className="btn btn-blue"
                 disabled={loadingSynthesize}
@@ -1034,18 +1164,7 @@ export default function App() {
           {/* Original Request & Q&A Preview */}
           <section className="glass-card" style={{ marginBottom: "1.5rem" }}>
             <h3 style={{ marginTop: 0 }}>Original Client Request &amp; Q&amp;A Record</h3>
-            <div
-              style={{
-                background: "#cbd5e1",
-                color: "#0f172a",
-                border: "1px solid #94a3b8",
-                borderRadius: "12px",
-                padding: "0.9rem 1.1rem",
-                fontStyle: "italic",
-                marginBottom: "1rem",
-                lineHeight: 1.55,
-              }}
-            >
+            <div className="verbatim-quote-box" style={{ fontStyle: "italic", marginBottom: "1rem" }}>
               &ldquo;{analysis.original_request}&rdquo;
             </div>
             {analysis.clarification_questions.map((q, idx) => (
@@ -1079,12 +1198,31 @@ export default function App() {
             <button type="button" className="btn" onClick={() => window.print()}>
               Print Brief
             </button>
-            <button type="button" className="btn btn-blue" onClick={handleDownloadPdf}>
-              Download AI Brief Ready PDF
+            <button
+              id="tour-download-pdf-btn"
+              type="button"
+              className="btn btn-blue"
+              onClick={handleDownloadPdf}
+            >
+              Download PDF
             </button>
           </div>
         </main>
       )}
+
+      <GuidedTour
+        active={tourActive}
+        isPaused={loadingAnalyze || loadingSynthesize}
+        steps={TOUR_STEPS}
+        stepIndex={tourStepIndex}
+        onNext={handleTourNext}
+        onSkip={() => setTourActive(false)}
+      />
+
+      <footer className="app-footer no-print">
+        Brief Ready &middot; Team TRIFORGE &middot; Assumptions are never listed as confirmed
+        requirements.
+      </footer>
     </div>
   );
 }
