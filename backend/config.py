@@ -55,5 +55,5 @@ def get_settings() -> Settings:
         cors_origins=cors_origins,
         max_request_length=int(os.getenv("MAX_REQUEST_LENGTH", "10000")),
         min_request_length=int(os.getenv("MIN_REQUEST_LENGTH", "3")),
-        nvidia_timeout_seconds=float(os.getenv("NVIDIA_TIMEOUT_SECONDS", "45.0")),
+        nvidia_timeout_seconds=float(os.getenv("NVIDIA_TIMEOUT_SECONDS", "75.0")),
     )

@@ -30,6 +30,8 @@ export default function App() {
   const [analysis, setAnalysis] = useState(null);
   const [editableBrief, setEditableBrief] = useState(null);
   const [checklist, setChecklist] = useState([]);
+  const [questionAnswers, setQuestionAnswers] = useState({});
+  const [answersAppliedMsg, setAnswersAppliedMsg] = useState("");
   const [newChecklistText, setNewChecklistText] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
 
@@ -109,6 +111,8 @@ export default function App() {
       setAnalysis(data);
       setEditableBrief(data.project_brief);
       setChecklist(data.checklist || []);
+      setQuestionAnswers({});
+      setAnswersAppliedMsg("");
     } catch (err) {
       setError(err.message || "An unexpected error occurred while analysing the request.");
     } finally {
@@ -121,6 +125,8 @@ export default function App() {
     setAnalysis(null);
     setEditableBrief(null);
     setChecklist([]);
+    setQuestionAnswers({});
+    setAnswersAppliedMsg("");
     setNewChecklistText("");
     setError("");
     setCopiedKey("");
@@ -130,9 +136,39 @@ export default function App() {
     setAnalysis(null);
     setEditableBrief(null);
     setChecklist([]);
+    setQuestionAnswers({});
+    setAnswersAppliedMsg("");
     setNewChecklistText("");
     setError("");
     setCopiedKey("");
+  };
+
+  const handleApplyAnswersToBrief = () => {
+    if (!analysis || !editableBrief) return;
+    const entries = analysis.clarification_questions
+      .map((q, idx) => ({
+        question: q.question,
+        answer: (questionAnswers[idx] || "").trim(),
+      }))
+      .filter((entry) => entry.answer.length > 0);
+
+    if (entries.length === 0) return;
+
+    const clarifiedLines = entries.map(
+      (entry) => `[Client Clarified] ${entry.question} -> ${entry.answer}`
+    );
+
+    setEditableBrief((prev) => {
+      if (!prev) return prev;
+      const existing = (prev.requirements || []).filter(
+        (r) => r.toLowerCase() !== "to be confirmed" && !r.startsWith("[Client Clarified]")
+      );
+      return {
+        ...prev,
+        requirements: [...existing, ...clarifiedLines],
+      };
+    });
+    setAnswersAppliedMsg(`Applied ${entries.length} client answer(s) to the Editable Project Brief.`);
   };
 
   const updateBriefField = (field, value) => {
@@ -174,11 +210,13 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <div className="brand-mark" aria-hidden="true">
-              BR
-            </div>
+            <img
+              src="/triforge-logo.png"
+              alt="TRIFORGE Logo"
+              className="brand-logo"
+            />
             <div>
-              <h1 className="brand-title">BriefReady</h1>
+              <h1 className="brand-title">BriefReady <span className="badge badge-neutral">by TRIFORGE</span></h1>
               <p className="brand-subtitle">
                 Turn vague client requests into evidence-backed project briefs
               </p>
@@ -233,7 +271,26 @@ export default function App() {
       </header>
 
       <main className="main-container">
-        <section className="card" aria-labelledby="input-heading">
+        <nav className="workflow-strip" aria-label="BriefReady workflow steps">
+          <div className={`workflow-pill ${!analysis ? "active" : ""}`}>
+            <span className="workflow-step-num">1</span>
+            <span>Paste Client Request</span>
+          </div>
+          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
+            <span className="workflow-step-num">2</span>
+            <span>Review Quotes & Gaps</span>
+          </div>
+          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
+            <span className="workflow-step-num">3</span>
+            <span>Answer & Edit Brief</span>
+          </div>
+          <div className={`workflow-pill ${analysis ? "active" : ""}`}>
+            <span className="workflow-step-num">4</span>
+            <span>Copy or Save PDF</span>
+          </div>
+        </nav>
+
+        <section className="card no-print" aria-labelledby="input-heading">
           <div className="card-header">
             <div>
               <h2 id="input-heading" className="card-title">
@@ -519,19 +576,36 @@ export default function App() {
                       Prioritised by delivery impact. Copy individual questions or the full list.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      handleCopy(
-                        formatQuestionsForCopy(analysis.clarification_questions),
-                        "all-questions"
-                      )
-                    }
-                  >
-                    {copiedKey === "all-questions" ? "Copied!" : "Copy All Questions"}
-                  </button>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        handleCopy(
+                          formatQuestionsForCopy(analysis.clarification_questions),
+                          "all-questions"
+                        )
+                      }
+                    >
+                      {copiedKey === "all-questions" ? "Copied!" : "Copy All Questions"}
+                    </button>
+                    {Object.values(questionAnswers).some((v) => v && v.trim()) && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={handleApplyAnswersToBrief}
+                      >
+                        Apply Answers to Brief
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {answersAppliedMsg && (
+                  <p className="card-desc" style={{ color: "var(--emerald)", marginBottom: "10px" }}>
+                    {answersAppliedMsg}
+                  </p>
+                )}
 
                 {analysis.clarification_questions.length === 0 ? (
                   <p className="card-desc">No clarification questions generated.</p>
@@ -565,6 +639,16 @@ export default function App() {
                             {copiedKey === `q-${idx}` ? "Copied!" : "Copy"}
                           </button>
                         </div>
+                        <input
+                          type="text"
+                          className="answer-input no-print"
+                          placeholder="Optional: type client answer here to merge into brief..."
+                          value={questionAnswers[idx] || ""}
+                          onChange={(e) =>
+                            setQuestionAnswers((prev) => ({ ...prev, [idx]: e.target.value }))
+                          }
+                          aria-label={`Answer for question ${idx + 1}`}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -585,13 +669,27 @@ export default function App() {
                       responds. Edit any field below before copying.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => handleCopy(formatBriefForCopy(editableBrief), "brief")}
-                  >
-                    {copiedKey === "brief" ? "Copied Brief!" : "Copy Entire Brief"}
-                  </button>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => window.print()}
+                    >
+                      Print / Save PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() =>
+                        handleCopy(
+                          formatBriefForCopy(editableBrief, analysis.original_request),
+                          "brief"
+                        )
+                      }
+                    >
+                      {copiedKey === "brief" ? "Copied Brief!" : "Copy Entire Brief"}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="brief-grid">
@@ -778,6 +876,20 @@ export default function App() {
                   Add Item
                 </button>
               </form>
+            </section>
+
+            <section className="card" aria-labelledby="verbatim-heading">
+              <div className="card-header">
+                <div>
+                  <h2 id="verbatim-heading" className="card-title">
+                    Client's Original Request (Direct Quotes)
+                  </h2>
+                  <p className="card-desc">
+                    Preserved verbatim for 100% traceability and zero loss of original intent.
+                  </p>
+                </div>
+              </div>
+              <blockquote className="verbatim-box">{analysis.original_request}</blockquote>
             </section>
           </>
         )}

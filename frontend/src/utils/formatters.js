@@ -1,13 +1,13 @@
 /**
  * Format an editable project brief into clean Markdown/text for clipboard copying.
  */
-export function formatBriefForCopy(brief) {
+export function formatBriefForCopy(brief, originalRequest = "") {
   const formatList = (items) =>
     items && items.length > 0
       ? items.map((item) => `- ${item}`).join("\n")
       : "- To be confirmed";
 
-  return [
+  const sections = [
     "# PROJECT BRIEF",
     "",
     "## Project Overview",
@@ -36,7 +36,17 @@ export function formatBriefForCopy(brief) {
     "",
     "## Items Requiring Confirmation",
     formatList(brief.pending_decisions),
-  ].join("\n");
+  ];
+
+  if (originalRequest && originalRequest.trim()) {
+    sections.push(
+      "",
+      "## Client's Original Request (Direct Quotes)",
+      `> ${originalRequest.trim()}`
+    );
+  }
+
+  return sections.join("\n");
 }
 
 /**

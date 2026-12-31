@@ -1,5 +1,6 @@
 """AI analysis engine, NVIDIA NIM client, and strict evidence validation."""
 
+import asyncio
 import json
 import logging
 import re
@@ -439,15 +440,48 @@ async def call_nvidia_nim(request_text: str, settings: Settings) -> dict[str, An
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=settings.nvidia_timeout_seconds) as client:
-            response = await client.post(endpoint, headers=headers, json=payload)
-    except httpx.TimeoutException as exc:
-        logger.warning("NVIDIA NIM request timed out after %.1fs", settings.nvidia_timeout_seconds)
-        raise AIServiceError("AI analysis timed out. Please try again.", status_code=504) from exc
-    except httpx.RequestError as exc:
-        logger.warning("NVIDIA NIM network error: %s", type(exc).__name__)
-        raise AIServiceError("Unable to reach the AI service. Please try again.", status_code=502) from exc
+    timeout = httpx.Timeout(settings.nvidia_timeout_seconds, connect=15.0)
+    response: httpx.Response | None = None
+    max_attempts = 2
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(endpoint, headers=headers, json=payload)
+            if response.status_code in {502, 503, 504} and attempt < max_attempts:
+                logger.warning(
+                    "NVIDIA NIM returned HTTP %d on attempt %d/%d; retrying...",
+                    response.status_code,
+                    attempt,
+                    max_attempts,
+                )
+                await asyncio.sleep(1.0)
+                continue
+            break
+        except httpx.TimeoutException as exc:
+            logger.warning(
+                "NVIDIA NIM request timed out after %.1fs (attempt %d/%d)",
+                settings.nvidia_timeout_seconds,
+                attempt,
+                max_attempts,
+            )
+            if attempt < max_attempts:
+                await asyncio.sleep(1.0)
+                continue
+            raise AIServiceError("AI analysis timed out. Please try again.", status_code=504) from exc
+        except httpx.RequestError as exc:
+            logger.warning(
+                "NVIDIA NIM network error: %s (attempt %d/%d)",
+                type(exc).__name__,
+                attempt,
+                max_attempts,
+            )
+            if attempt < max_attempts:
+                await asyncio.sleep(1.0)
+                continue
+            raise AIServiceError("Unable to reach the AI service. Please try again.", status_code=502) from exc
+
+    assert response is not None
 
     if response.status_code >= 400:
         logger.warning("NVIDIA NIM returned HTTP %d", response.status_code)
